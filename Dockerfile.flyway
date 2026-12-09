@@ -1,5 +1,10 @@
 FROM flyway/flyway:10
 
+# pgJDBC's verify-full mode reads this PEM file rather than Java's truststore.
+# Keep the system's trusted roots, including Azure PostgreSQL's certificate roots.
+RUN mkdir -p /root/.postgresql \
+    && cp /etc/ssl/certs/ca-certificates.crt /root/.postgresql/root.crt
+
 # The image contains only versioned migrations; connection details are runtime secrets.
 COPY db/migrations/ /flyway/sql/
 ENV FLYWAY_LOCATIONS=filesystem:/flyway/sql \

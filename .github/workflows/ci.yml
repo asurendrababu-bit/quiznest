@@ -16,6 +16,7 @@ jobs:
         run: |
           docker build -f Dockerfile.flyway -t quiznest-migrate:check .
           docker run --rm quiznest-migrate:check -v
+          docker run --rm --entrypoint sh quiznest-migrate:check -c 'test -s /root/.postgresql/root.crt && grep -q "BEGIN CERTIFICATE" /root/.postgresql/root.crt'
       - name: Generate local environment
         shell: pwsh
         run: ./scripts/setup.ps1

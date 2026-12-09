@@ -51,7 +51,7 @@ Store passwords and session secrets as Container Apps secrets or Key Vault refer
 | `FLYWAY_DEFAULT_SCHEMA` | `quiznest` (also set in image) |
 | `FLYWAY_CLEAN_DISABLED` | `true` (also set in image) |
 
-Provide the JDBC driver's trusted root certificate via `sslrootcert` and a mounted certificate file if the driver requires it; for example append `&sslrootcert=/certificates/postgresql-root.crt` to the URL and configure that file on the job. Do not bypass TLS certificate or hostname verification. The Node API and Flyway JDBC connection have separate certificate configuration.
+The migration image copies its system CA bundle to `/root/.postgresql/root.crt`, pgJDBC's default trust file. This allows `sslmode=verify-full` to validate the Azure PostgreSQL certificate without a separate mount. If a custom CA bundle is required, append `&sslrootcert=/certificates/postgresql-root.crt` to the URL and mount that file on the job. Do not bypass TLS certificate or hostname verification. The Node API and Flyway JDBC connection have separate certificate configuration.
 
 ## GitHub configuration
 
