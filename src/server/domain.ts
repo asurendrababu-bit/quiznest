@@ -47,7 +47,7 @@ function idList(value:unknown,label:string,max:number){demand(Array.isArray(valu
 /** Topic quotas are keyed by subject and topic, since two subjects can share a topic name. */
 export const topicKey=(subjectId:string,topic:string)=>`${subjectId}:${topic}`;
 const TOPIC_KEY=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[\s\S]{1,200}$/;
-export type QbankFields={name:string;description:string;durationMinutes:number;questionCount:number|null;topicCounts:Record<string,number>;available:boolean;everyone:boolean;questionIds:string[];userIds:string[]};
+export type QbankFields={name:string;description:string;durationMinutes:number;questionCount:number|null;topicCounts:Record<string,number>;available:boolean;everyone:boolean;questionIds:string[];userIds:string[];proctored:boolean;warningsAllowed:number;shuffleOptions:boolean};
 export function normalizeQbank(input:unknown):QbankFields{
  const body=(input&&typeof input==='object'?input:{}) as Record<string,unknown>;
  const name=field(body.name),description=field(body.description);
@@ -72,7 +72,10 @@ export function normalizeQbank(input:unknown):QbankFields{
  const questionIds=idList(body.questionIds,'questions',MAX_QBANK_QUESTIONS),userIds=idList(body.userIds,'learners',MAX_QBANK_LEARNERS);
  demand(questionIds.length>0,'Select at least one question.');
  demand(questionCount===null||(questionCount as number)<=questionIds.length,`Questions per attempt (${questionCount}) is more than the ${questionIds.length} selected.`);
- return {name,description,durationMinutes:durationMinutes as number,questionCount:questionCount as number|null,topicCounts,available:body.available,everyone:body.everyone===true,questionIds,userIds};
+ demand(body.proctored===undefined||typeof body.proctored==='boolean','Choose whether the Q bank is proctored.');
+ demand(body.shuffleOptions===undefined||typeof body.shuffleOptions==='boolean','Choose whether answer options are shuffled.');
+ const warningsAllowed=body.warningsAllowed??0;demand(Number.isInteger(warningsAllowed)&&(warningsAllowed as number)>=0&&(warningsAllowed as number)<=MAX_WARNINGS,`Warnings before locking must be 0–${MAX_WARNINGS}.`);
+ return {name,description,durationMinutes:durationMinutes as number,questionCount:questionCount as number|null,topicCounts,available:body.available,everyone:body.everyone===true,questionIds,userIds,proctored:body.proctored!==false,warningsAllowed:warningsAllowed as number,shuffleOptions:body.shuffleOptions!==false};
 }
 /** Checks topic quotas against the selected questions, counted per topic key. */
 export function checkTopicCounts(topicCounts:Record<string,number>,available:Record<string,number>,label:(key:string)=>string){
@@ -95,3 +98,38 @@ export function selectQbankQuestions(pool:PoolQuestion[],questionCount:number|nu
  const mixed=new Set(pool.map(q=>q.subjectId)).size>1;
  return shuffle(chosen).map(({subjectId,subjectName,...q})=>mixed?{...q,topic:`${subjectName} · ${q.topic}`}:q);
 }
+
+// Proctoring. A proctored attempt saves these rules in its config when it starts, so later Q bank edits never change it.
+export const MAX_WARNINGS=5;
+export type Proctoring={proctored:boolean;warningsAllowed:number;shuffleOptions:boolean};
+/** Another tab may take over an attempt once its holder has not been heard from for this long (a crash, or a refresh whose release was lost). */
+export const CLAIM_STALE_MS=30_000;
+/** Coming back to an attempt after closing it for longer than this is a rule break. A quick refresh stays well under it. */
+export const LEAVE_LIMIT_MS=60_000;
+/** Rule breaks this close together are one incident. Switching tabs also leaves fullscreen and loses focus. */
+export const INCIDENT_MS=5_000;
+export const violationRules={
+ tab_hidden:'Switched to another tab or minimized the browser',
+ focus_lost:'Switched to another window or app',
+ fullscreen_exit:'Left fullscreen',
+ split_screen:'Used split screen or made the window smaller',
+ second_screen:'Connected a second screen',
+ second_tab:'Opened the assessment in another tab or on another device',
+ left_page:'Closed the assessment and came back later',
+} as const;
+export type ViolationKind=keyof typeof violationRules;
+/** The browser events that break a rule in a proctored attempt. */
+export const violationForEvent:Record<string,ViolationKind>={visibility_hidden:'tab_hidden',focus_lost:'focus_lost',fullscreen_exit:'fullscreen_exit',split_screen:'split_screen',second_screen:'second_screen'};
+/** What a rule break does: part of an earlier incident or while already locked, it is only recorded.
+ * Otherwise it uses up a warning, or locks the account once the warnings are gone. */
+export function violationOutcome(counted:number,warningsAllowed:number,{locked,sameIncident}:{locked:boolean;sameIncident:boolean}):'warning'|'locked'|'recorded'{
+ if(locked||sameIncident)return 'recorded';
+ return counted<warningsAllowed?'warning':'locked';
+}
+export function lockReason(kind:ViolationKind,assessment:string,detail=''){return `${violationRules[kind]}${detail?` (${detail})`:''} during "${assessment}".`;}
+export function minutesAway(ms:number){const minutes=Math.round(ms/60000);return minutes<1?'under a minute':minutes===1?'about 1 minute':`about ${minutes} minutes`;}
+/** Options such as "All of the above" or "Both A and B" depend on their position, so those questions keep their order. */
+const POSITIONAL=/\b(all|none|both|neither) of (the )?(above|these|them)\b|^\s*(all|none|both|neither)\b|\b[A-D] (and|or|&) [A-D]\b|\boptions? [A-D]\b/i;
+export function positionDependent(options:Option[]){return options.some(o=>POSITIONAL.test(o.text));}
+export function shuffleAnswerOptions<T extends {options:Option[]}>(question:T):T{return positionDependent(question.options)?question:{...question,options:shuffle(question.options)};}
+export function normalizeReason(value:unknown,label='a reason'){const text=String(value??'').trim().replace(/\s+/g,' ');demand(text.length>=3&&text.length<=300,`Enter ${label} of 3–300 characters.`);return text;}

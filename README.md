@@ -42,7 +42,7 @@ Phone numbers are sign-in identifiers. Spaces, dashes, dots and brackets are ign
 
 Tests have no pause. The deadline continues through refreshes, sign-out, browser closure, and connection loss. Only answers successfully saved before the server deadline count. The app indicates pending/failed saves, offers retry, and retries every 15 seconds or on reconnection. Correct answers and explanations remain restricted to administrators. Learners see scores and topic summaries after finalization.
 
-Fullscreen is requested when a learner starts. Exiting fullscreen shows a warning, and hidden-tab time is displayed to the learner. Monitoring saves every 15 seconds and on transitions, with queued retries and duplicate-safe server persistence. Administrators can view recorded off-screen time, fullscreen exits, and UTC event logs in assessment details. These signals never automatically fail a test. Missing reports and sampling gaps over 30 seconds are excluded from off-screen time because browser closure or suspension cannot be measured reliably. The browser cannot lock a learner's own laptop.
+Fullscreen is requested when a learner starts. In a Q bank that is not proctored, exiting fullscreen shows a warning, and hidden-tab time is displayed to the learner. Monitoring saves every 15 seconds (10 when proctored) and on transitions, with queued retries and duplicate-safe server persistence. Administrators can view recorded off-screen time, fullscreen exits, and UTC event logs in assessment details. In a Q bank that is not proctored, these signals never automatically fail or lock anything; see [Proctoring](#proctoring) for the Q banks that are. Missing reports and sampling gaps over 30 seconds are excluded from off-screen time because browser closure or suspension cannot be measured reliably. The browser cannot lock a learner's own laptop.
 
 ## Excel import
 
@@ -61,6 +61,7 @@ Open **Q banks** after your subjects have questions. **+ Create Q bank** opens a
 
 - **Assessment settings:** name, optional description, time limit, and **Questions per attempt**. Leave it blank to give every selected question, or set a number to give each learner a different random set. Tick **Set how many questions come from each topic** to fix the count per topic instead (the per-attempt total then follows those counts); **Spread in proportion** suggests counts from each topic's share of the selected questions. **Open to learners** controls visibility without losing any other setting.
 - **Assign learners:** tick **All learners, including ones added later** to open it to everyone, or tick the learners who should take it. Learners see it under **Your assessments** on their home page.
+- **Proctoring:** on by default. Set how many warnings learners get before their account locks (0–5, default 0), and whether answer options are shuffled. See [Proctoring](#proctoring).
 - **Questions:** filter by subject, topic, or text, then tick questions or use **Select all shown**. Questions can come from several subjects; topics are then labelled with their subject, in the topic counts and in results.
 
 Q banks reference the subject questions, so fixes made in a subject apply to new attempts. Deleting a question, or replacing a subject's bank by import, removes it from its Q banks (the import preview warns first). If fewer questions remain than the Q bank asks for, overall or in a topic, learners get what remains and the Q bank card says so; edit the Q bank to choose more. Started attempts keep their own snapshot. Each learner has one attempt per Q bank; **Allow retake** on the Students page grants another. A Q bank that learners have taken cannot be deleted, so its results stay available; close it instead. Learners keep their full history, including attempts at Q banks that have since closed.
@@ -75,6 +76,32 @@ A deleted question leaves the Q banks that used it; a question moved to another 
 
 **Download Excel** exports the current bank in the import layout (Question Bank and Instructor Key). Use it to keep an editable copy or to move a bank between subjects. Uploading it again with **Replace** restores exactly those questions. The download includes answer keys, so treat it like any other instructor copy.
 
+## Proctoring
+
+Each Q bank is proctored unless you untick **Proctored** in its editor. Q banks that existed before proctoring was added are proctored too. Attempts already in progress keep the rules they started with.
+
+Before starting a proctored assessment, the learner reads the rules and ticks **I understand these rules**. Starting puts the browser in fullscreen. Browsers that cannot go fullscreen (such as Safari on iPhone), and devices with a second screen connected (detected in Chrome and Edge), cannot start. During the attempt these break a rule:
+
+- Switching to another tab, or minimizing the browser.
+- Switching to another window or app for more than 3 seconds.
+- Leaving fullscreen, or using split screen.
+- Connecting a second screen (Chrome and Edge).
+- Opening the attempt in a second tab or on another device. Only the tab that holds the attempt sees its questions and can answer. A refresh hands it to the new page straight away. A tab that crashed can be taken over after 30 seconds.
+- Closing the attempt and coming back more than a minute later.
+
+Rule breaks within 5 seconds of each other count as one incident, because switching tabs also leaves fullscreen. Each incident uses up one of the Q bank's warnings, and the learner sees a warning dialog. The next incident after that locks the learner's account. Copying, cutting, pasting, right-click, select-all, printing and developer-tool shortcuts are blocked and logged but never lock anyone. The questions carry a faint watermark with the learner's name and phone number. The screen is kept awake so an idle display does not count as leaving. While QuizNest is not in fullscreen, or shares the screen, the questions are hidden.
+
+A locked learner can still sign in. They see why they were locked, but cannot start, open, answer, or submit any assessment. **The attempt stays open and its timer keeps running.** If an administrator unlocks them before it ends, they continue where they left off. If not, it is submitted at the deadline with the answers saved so far. Use **Allow retake** to give a fresh attempt instead.
+
+Administrators manage this in two places:
+
+- **Live proctoring** lists every assessment in progress with what its tab last reported (connected, tab visible, fullscreen) and its rule breaks, plus every locked account with its reason. It refreshes every 5 seconds.
+- **Students** shows **Locked** and the reason. **Unlock** shows the reason and earlier locks and takes an optional note. **Lock** locks a learner by hand, with a reason the learner sees.
+
+Each assessment's details list every rule break, when it happened, and whether it warned, locked, or was only recorded.
+
+This is deterrence, not proof. A browser cannot see other tabs' contents, other devices, or a phone on the desk. A learner with developer tools can stop the page from reporting. Treat a lock as a reason to talk to the learner. Unlock when it was an accident: a notification, a battery warning, or a laptop lid closed by mistake all hide the page.
+
 ## Tests (inside containers)
 
 For an isolated QA stack with its own database volume and synthetic records, run `./scripts/test.ps1 -Integration -Browser`. It uses project name `quiznest-qa`, app port 8091, and a dynamically allocated loopback PostgreSQL port, leaving the normal `quiznest` database untouched and avoiding its database-port binding. The commands below target the current local stack instead; never point them at production.
@@ -83,7 +110,7 @@ For an isolated QA stack with its own database volume and synthetic records, run
 # Unit tests: quotas, randomization, grading, timing, phone normalization, Excel parsing.
 docker compose --env-file .env -f compose.quiznest.yaml --profile test run --rm test npm test
 
-# Full API integration including a real one-minute expiry.
+# Full API integration, including a real one-minute expiry and real-time proctoring rules (runs about a minute).
 docker compose --env-file .env -f compose.quiznest.yaml --profile test run --rm test npm run test:integration
 
 # Browser workflow in the isolated QA stack, with the matching internal browser origin.

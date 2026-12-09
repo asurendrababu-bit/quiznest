@@ -1,5 +1,8 @@
 import {demand} from './domain.js';
-export const monitorKinds=['checkpoint','visibility_hidden','visibility_visible','fullscreen_enter','fullscreen_exit','fullscreen_not_active','page_leave','monitor_started'] as const;
+// leaving_hidden: the tab was hidden because the page was closing or reloading, which is not a tab switch.
+// The *_blocked kinds log copying, printing, and similar actions the proctored test page stopped.
+export const monitorKinds=['checkpoint','visibility_hidden','visibility_visible','fullscreen_enter','fullscreen_exit','fullscreen_not_active','page_leave','monitor_started',
+ 'leaving_hidden','focus_lost','focus_returned','split_screen','second_screen','copy_blocked','paste_blocked','menu_blocked','print_blocked','shortcut_blocked'] as const;
 export function validateMonitorEvents(value:unknown,start:number,end:number){
  demand(Array.isArray(value)&&value.length>0&&value.length<=50,'Send 1–50 monitoring events.');
  return value.map((e:any)=>{

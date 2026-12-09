@@ -233,7 +233,7 @@ Do not add AI integration merely to generate recommendations. A simple rule-base
 ## 10. Out of scope unless requested
 
 - Pause and stopped-clock behavior.
-- Proctoring, camera monitoring, browser lockdown, or claims of preventing cheating.
+- Camera monitoring, browser lockdown, or claims of preventing cheating. (Browser-based proctoring was requested after the MVP; see section 19.)
 - SMS OTP, phone verification, public self-registration, and self-service SMS/email password recovery.
 - Coding exercises, free-text grading, multiple-correct-answer questions, or adaptive testing.
 - Payments, public course catalogs, certificates, leaderboards, and a full learning-management system.
@@ -461,3 +461,17 @@ These are browser-reported review signals, not proof of cheating. A browser cann
 Answers and review flags already save immediately after each change; retain that behavior and refresh recovery. Save monitoring events immediately on transitions and at least every 15 seconds while the page can execute. Use keepalive requests on departure, a browser-local retry queue, stable event IDs, server-side deduplication, and retries on connectivity recovery. Flush monitoring before explicit submission; retain failed uploads for retries, accepting delayed reports only for events observed within the assessment. Timing cannot be guaranteed after browser termination or operating system suspension. No absolute guarantee of zero data loss is made. Server bounds recorded off-screen time to the elapsed assessment duration; client telemetry must not change answers, grading, or the immutable deadline.
 
 Validate with focused unit tests, API authorization/deduplication/persistence tests, and browser checks for fullscreen warnings, event logs, visible duration, answer refresh recovery, and normal completion despite monitoring events.
+
+**Decided after the MVP (product owner, December 10, 2026):** the advisory rule above now applies only to Q banks that are not proctored. Q banks are proctored by default (section 19).
+
+## 19. Proctoring (added after the MVP)
+
+At the product owner's request, a proctored Q bank enforces its rules instead of only logging them.
+
+- **Rules:** stay in fullscreen and in the assessment tab; no other window or app for more than 3 seconds; no split screen; no second screen (detected where the browser supports it); one tab on one device; do not close the attempt for more than a minute.
+- **Consequence:** each rule break, with breaks within 5 seconds counted as one incident, uses one of the Q bank's warnings (0–5, default 0). The next incident locks the learner's account. The lock keeps its reason.
+- **Lock:** a locked learner signs in to a screen that shows why, and cannot start, open, answer, or submit any assessment. The open attempt stays open and its timer keeps running; there is still no pause. Administrators unlock from **Students** or **Live proctoring**. The learner then continues if time is left, or receives a retake. Administrators can also lock a learner by hand, with a reason.
+- **Deterrents:** questions are hidden whenever QuizNest is not in fullscreen or shares the screen. Copying, pasting, right-click, printing and developer shortcuts are blocked and logged. A watermark shows the learner's name and phone. Answer options can be shuffled per learner; questions whose options refer to positions ("All of the above") keep their order.
+- **Visibility:** administrators see live tab state, rule breaks, and locks. Each attempt's details list every rule break with its time and outcome. Learners see their warnings during the test and their rule breaks afterwards.
+
+These are browser-reported signals. The PRD's earlier caveats still hold: a browser cannot inspect other tabs or devices, and a learner with developer tools can suppress reports. Locks are for follow-up by a person, not proof of cheating.

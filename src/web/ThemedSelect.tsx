@@ -63,7 +63,9 @@ export default function ThemedSelect({value,onChange,options,placeholder,disable
  // Close on a click or scroll outside, and on desktop resize; the list is placed where the trigger was.
  useEffect(()=>{if(!open)return;
   const inside=(t:EventTarget|null)=>t instanceof Node&&(!!rootRef.current?.contains(t)||!!layerRef.current?.contains(t));
-  const onScroll=(e:Event)=>{if(!searchFocused.current&&!inside(e.target))setOpen(false);};
+  // A scroll event fired just after opening comes from the scroll that brought the trigger into view, not from the user.
+  const openedAt=performance.now();
+  const onScroll=(e:Event)=>{if(e.type==='scroll'&&performance.now()-openedAt<250)return;if(!searchFocused.current&&!inside(e.target))setOpen(false);};
   const onPointerDown=(e:PointerEvent)=>{if(!isMobile&&!inside(e.target))setOpen(false);};
   const onResize=()=>{if(!isMobile)setOpen(false);};
   window.addEventListener('scroll',onScroll,true);window.addEventListener('wheel',onScroll,{passive:true});window.addEventListener('resize',onResize);document.addEventListener('pointerdown',onPointerDown);

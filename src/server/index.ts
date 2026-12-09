@@ -6,7 +6,7 @@ import {randomUUID} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {pool,transaction} from './db.js';
-import {AppError,demand,normalizePhone,publicQuestion,grade,deadlineExpired,phoneDigits,normalizeQbank,selectQbankQuestions,checkTopicCounts,qbankAttemptLength,topicKey,normalizeQuestion,nextSourceId,compareSourceIds,MAX_QUESTIONS_PER_SUBJECT,type Question,type QbankFields} from './domain.js';
+import {AppError,demand,normalizePhone,publicQuestion,grade,deadlineExpired,phoneDigits,normalizeQbank,selectQbankQuestions,checkTopicCounts,qbankAttemptLength,topicKey,normalizeQuestion,nextSourceId,compareSourceIds,MAX_QUESTIONS_PER_SUBJECT,type Question,type QbankFields,CLAIM_STALE_MS,LEAVE_LIMIT_MS,INCIDENT_MS,violationRules,violationForEvent,violationOutcome,lockReason,minutesAway,shuffleAnswerOptions,normalizeReason,type Proctoring,type ViolationKind} from './domain.js';
 import {hashPassword,verifyPassword,sessionHash,secret} from './security.js';
 import {parseWorkbook} from './importer.js';
 import {writeWorkbook,exportDisposition} from './exporter.js';
@@ -49,7 +49,56 @@ app.use('/api',async(req,res,next)=>{
  if(session.must_change_password&&!['/me','/password','/logout'].includes(req.path))return res.status(403).json({error:'Change your temporary password first.'});
  next();
 });
-app.get('/api/me',(_req,res)=>res.json({user:userDTO(res.locals.account),csrf:res.locals.account.csrf_token}));
+app.get('/api/me',async(_req,res)=>{const account=res.locals.account;res.json({user:userDTO(account),csrf:account.csrf_token,lock:account.role==='student'?await openLock(pool,account.id):null});});
+// Proctoring. A proctored attempt can be open in one browser tab at a time, identified by the x-client-id header that
+// each page load sends. Rule breaks lock the learner's account once the Q bank's warnings are used up. The attempt stays
+// open and its timer keeps running; after an administrator unlocks the account, the learner continues if time is left.
+type Queryable=Pick<PoolClient,'query'>;
+const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function clientIdOf(req:express.Request){const v=req.headers['x-client-id'];return typeof v==='string'&&UUID.test(v)?v:null;}
+const proctoringOf=(a:any):Proctoring|null=>a.config?.proctoring?.proctored?a.config.proctoring:null;
+async function openLock(q:Queryable,userId:string){
+ const {rows:[l]}=await q.query(`SELECT l.id,l.reason,l.locked_at AS "lockedAt",l.attempt_id AS "attemptId",t.subject_name AS assessment,(l.locked_by IS NULL) AS automatic
+  FROM account_locks l LEFT JOIN attempts t ON t.id=l.attempt_id WHERE l.user_id=$1 AND l.unlocked_at IS NULL`,[userId]);return l||null;
+}
+async function demandUnlocked(q:Queryable,userId:string){const lock=await openLock(q,userId);demand(!lock,`Your account is locked. ${lock?.reason} Ask your administrator to unlock it.`,423);}
+async function lockAccount(c:Queryable,userId:string,attemptId:string|null,reason:string,by:string|null){
+ await c.query('INSERT INTO account_locks(id,user_id,attempt_id,reason,locked_by) VALUES($1,$2,$3,$4,$5) ON CONFLICT (user_id) WHERE unlocked_at IS NULL DO NOTHING',[randomUUID(),userId,attemptId,reason,by]);
+}
+/** Records a rule break on a proctored attempt whose row the caller has locked, and applies the Q bank's warning limit. */
+async function recordViolation(c:Queryable,a:any,{id=randomUUID(),kind,observedAt,detail=''}:{id?:string;kind:ViolationKind;observedAt:string|Date;detail?:string}){
+ const rules=proctoringOf(a);if(!rules)return null;
+ const {rows:[v]}=await c.query(`SELECT count(*) FILTER (WHERE outcome<>'recorded')::integer AS counted,
+  COALESCE(bool_or(abs(extract(epoch FROM observed_at-$2::timestamptz))*1000<$3),false) AS near FROM attempt_violations WHERE attempt_id=$1`,[a.id,observedAt,INCIDENT_MS]);
+ const locked=!!await openLock(c,a.user_id);
+ const outcome=a.status==='in_progress'?violationOutcome(v.counted,rules.warningsAllowed,{locked,sameIncident:v.near}):'recorded';
+ const inserted=await c.query('INSERT INTO attempt_violations(attempt_id,id,kind,detail,observed_at,outcome) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING',[a.id,id,kind,detail,observedAt,outcome]);
+ if(!inserted.rowCount)return null;
+ if(outcome==='locked')await lockAccount(c,a.user_id,a.id,lockReason(kind,a.subject_name,detail),null);
+ return {kind,outcome,rule:violationRules[kind]};
+}
+/** Gives the attempt (row locked by the caller) to this tab, unless another tab still holds it. Coming back after the
+ * attempt was closed for longer than LEAVE_LIMIT_MS is a rule break. A refresh releases and reclaims within seconds. */
+async function claimAttempt(c:Queryable,a:any,clientId:string,now:Date,{heartbeat=false,closing=false}={}):Promise<'held'|'claimed'|'busy'|'released'>{
+ if(a.client_id===clientId){await c.query('UPDATE attempts SET client_seen_at=$2 WHERE id=$1',[a.id,now]);a.client_seen_at=now;return 'held';}
+ // A heartbeat never reclaims an attempt its own tab released: it is a late upload from a page that has closed.
+ // Nor does a closing page's last upload (it carries page_leave) compete with the page that replaced it.
+ if(heartbeat&&(closing||!a.client_id&&a.released_client_id===clientId))return 'released';
+ const seen=a.client_seen_at?new Date(a.client_seen_at).getTime():null;
+ if(a.client_id&&seen!==null&&now.getTime()-seen<CLAIM_STALE_MS){await c.query('UPDATE attempts SET contender_at=$2 WHERE id=$1',[a.id,now]);return 'busy';}
+ await c.query('UPDATE attempts SET client_id=$2,client_seen_at=$3,contender_at=NULL,released_client_id=NULL WHERE id=$1',[a.id,clientId,now]);Object.assign(a,{client_id:clientId,client_seen_at:now,contender_at:null,released_client_id:null});
+ const away=seen===null?0:now.getTime()-seen;
+ if(away>LEAVE_LIMIT_MS)await recordViolation(c,a,{kind:'left_page',observedAt:now,detail:`away ${minutesAway(away)}`});
+ return 'claimed';
+}
+async function dbNow(c:Queryable){const {rows:[r]}=await c.query('SELECT clock_timestamp() AS now');return new Date(r.now);}
+const BUSY='This assessment is open in another tab or on another device. Close it there to continue here.';
+/** What a learner's page needs to enforce a proctored attempt. */
+async function proctorState(q:Queryable,a:any){
+ const rules=proctoringOf(a);if(!rules)return null;
+ const {rows:[v]}=await q.query("SELECT count(*) FILTER (WHERE outcome<>'recorded')::integer AS counted FROM attempt_violations WHERE attempt_id=$1",[a.id]);
+ return {...rules,warningsUsed:Math.min(v.counted,rules.warningsAllowed),lock:await openLock(q,a.user_id)};
+}
 app.post('/api/logout',async(_req,res)=>{await pool.query('DELETE FROM sessions WHERE token_hash=$1',[res.locals.account.token_hash]);res.setHeader('Set-Cookie','qn_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');res.json({ok:true});});
 app.post('/api/password',async(req,res)=>{
  demand(await verifyPassword(req.body.currentPassword,res.locals.account.password_hash),'Current password is incorrect.');
@@ -69,7 +118,35 @@ app.post('/api/admin/subjects/:id/prepared-preview',async(req,res)=>{
  await pool.query("INSERT INTO import_previews(id,subject_id,user_id,subject_revision,questions,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '20 minutes')",[id,s.id,res.locals.account.id,s.revision,JSON.stringify(parsed)]);
  res.json({id,subject:s.name,count:parsed.length,qbankUsage:(await pool.query('SELECT count(DISTINCT qq.qbank_id)::integer n FROM qbank_questions qq JOIN questions q ON q.id=qq.question_id WHERE q.subject_id=$1',[s.id])).rows[0].n,existingCount:(await pool.query('SELECT count(*)::integer n FROM questions WHERE subject_id=$1',[s.id])).rows[0].n,topics:countTopics(parsed),sample:parsed.slice(0,3).map(publicQuestion)});
 });
-app.get('/api/admin/students',async(_req,res)=>{const {rows}=await pool.query("SELECT id,name,phone,active,created_at FROM accounts WHERE role='student' ORDER BY created_at DESC");res.json(rows);});
+app.get('/api/admin/students',async(_req,res)=>{const {rows}=await pool.query(`SELECT a.id,a.name,a.phone,a.active,a.created_at,
+ CASE WHEN l.id IS NULL THEN NULL ELSE jsonb_build_object('reason',l.reason,'lockedAt',l.locked_at,'automatic',l.locked_by IS NULL,'assessment',t.subject_name) END AS lock
+ FROM accounts a LEFT JOIN account_locks l ON l.user_id=a.id AND l.unlocked_at IS NULL LEFT JOIN attempts t ON t.id=l.attempt_id WHERE a.role='student' ORDER BY a.created_at DESC`);res.json(rows);});
+app.post('/api/admin/students/:id/lock',async(req,res)=>{const reason=normalizeReason(req.body.reason);await transaction(async c=>{
+ const {rows:[u]}=await c.query("SELECT id FROM accounts WHERE id=$1 AND role='student' FOR UPDATE",[req.params.id]);demand(u,'Learner not found.',404);
+ demand(!await openLock(c,u.id),'This learner is already locked.',409);
+ const {rows:[current]}=await c.query("SELECT id FROM attempts WHERE user_id=$1 AND status='in_progress' ORDER BY started_at DESC LIMIT 1",[u.id]);
+ await lockAccount(c,u.id,current?.id||null,reason,res.locals.account.id);
+});res.json({ok:true});});
+// Unlocking clears the tab claims of the learner's open attempts, so returning to them is not a rule break.
+app.post('/api/admin/students/:id/unlock',async(req,res)=>{const note=req.body.note?normalizeReason(req.body.note,'a note'):'';await transaction(async c=>{
+ const {rows:[u]}=await c.query("SELECT id FROM accounts WHERE id=$1 AND role='student' FOR UPDATE",[req.params.id]);demand(u,'Learner not found.',404);
+ const r=await c.query('UPDATE account_locks SET unlocked_at=clock_timestamp(),unlocked_by=$2,unlock_note=$3 WHERE user_id=$1 AND unlocked_at IS NULL',[u.id,res.locals.account.id,note]);demand(r.rowCount,'This learner is not locked.',409);
+ await c.query("UPDATE attempts SET client_id=NULL,client_seen_at=NULL,contender_at=NULL,released_client_id=NULL WHERE user_id=$1 AND status='in_progress'",[u.id]);
+});res.json({ok:true});});
+app.get('/api/admin/students/:id/locks',async(req,res)=>{const {rows}=await pool.query(`SELECT l.id,l.reason,l.locked_at,l.unlocked_at,l.unlock_note,t.subject_name AS assessment,lb.name AS locked_by,ub.name AS unlocked_by
+ FROM account_locks l LEFT JOIN attempts t ON t.id=l.attempt_id LEFT JOIN accounts lb ON lb.id=l.locked_by LEFT JOIN accounts ub ON ub.id=l.unlocked_by WHERE l.user_id=$1 ORDER BY l.locked_at DESC LIMIT 100`,[req.params.id]);res.json(rows);});
+// Live proctoring: every attempt in progress with its tab's latest state, plus every locked account.
+app.get('/api/admin/proctoring',async(_req,res)=>{await expireAll();
+ const {rows:attempts}=await pool.query(`SELECT t.id,t.subject_name,t.started_at,t.expires_at,t.config->'proctoring' AS proctoring,t.client_id IS NOT NULL AS open,t.client_seen_at,t.client_hidden,t.client_fullscreen,
+  a.id AS user_id,a.name,a.phone,l.reason AS lock_reason,l.locked_at,
+  (SELECT count(*) FILTER (WHERE v.outcome<>'recorded') FROM attempt_violations v WHERE v.attempt_id=t.id)::integer AS violations,
+  (SELECT jsonb_build_object('kind',v.kind,'at',v.observed_at,'outcome',v.outcome) FROM attempt_violations v WHERE v.attempt_id=t.id ORDER BY v.observed_at DESC,v.received_at DESC LIMIT 1) AS last_violation
+  FROM attempts t JOIN accounts a ON a.id=t.user_id LEFT JOIN account_locks l ON l.user_id=t.user_id AND l.unlocked_at IS NULL
+  WHERE t.status='in_progress' ORDER BY t.started_at DESC LIMIT 500`);
+ const {rows:locks}=await pool.query(`SELECT l.id,l.user_id,a.name,a.phone,l.reason,l.locked_at,(l.locked_by IS NULL) AS automatic,t.subject_name AS assessment,t.status AS attempt_status
+  FROM account_locks l JOIN accounts a ON a.id=l.user_id LEFT JOIN attempts t ON t.id=l.attempt_id WHERE l.unlocked_at IS NULL ORDER BY l.locked_at DESC`);
+ res.json({serverNow:(await dbNow(pool)).toISOString(),staleAfterMs:CLAIM_STALE_MS,rules:violationRules,attempts,locks});
+});
 app.post('/api/admin/students',async(req,res)=>{const name=String(req.body.name||'').trim(),phone=normalizePhone(req.body.phone);demand(name.length>=2&&name.length<=100,'Enter a name of 2–100 characters.');const hash=await hashPassword(req.body.password);const {rows:[u]}=await pool.query("INSERT INTO accounts(id,name,phone,password_hash,role) VALUES($1,$2,$3,$4,'student') RETURNING id,name,phone,active",[randomUUID(),name,phone,hash]);res.status(201).json(u);});
 app.post('/api/admin/students/:id/reset-password',async(req,res)=>{const hash=await hashPassword(req.body.password);await transaction(async c=>{const r=await c.query("UPDATE accounts SET password_hash=$1,must_change_password=true WHERE id=$2 AND role='student' RETURNING id",[hash,req.params.id]);demand(r.rowCount,'Student not found.',404);await c.query('DELETE FROM sessions WHERE user_id=$1',[req.params.id]);});res.json({ok:true});});
 app.post('/api/admin/students/:id/status',async(req,res)=>{demand(typeof req.body.active==='boolean','Active must be true or false.');const r=await pool.query("UPDATE accounts SET active=$1 WHERE id=$2 AND role='student'",[req.body.active,req.params.id]);demand(r.rowCount,'Student not found.',404);res.json({ok:true});});
@@ -153,12 +230,12 @@ async function saveQbankMembers(c:PoolClient,id:string,q:QbankFields){
 async function demandFreeQbankName(c:PoolClient,name:string,exceptId:string|null){const {rows:[taken]}=await c.query('SELECT 1 FROM qbanks WHERE lower(name)=lower($1) AND ($2::uuid IS NULL OR id<>$2::uuid)',[name,exceptId]);demand(!taken,`A Q bank named "${name}" already exists.`,409);}
 app.post('/api/admin/qbanks',async(req,res)=>{const q=normalizeQbank(req.body);const id=randomUUID();await transaction(async c=>{
  await c.query("SELECT pg_advisory_xact_lock(hashtext('quiznest-qbank-names'))");await demandFreeQbankName(c,q.name,null);
- await c.query('INSERT INTO qbanks(id,name,description,duration_minutes,question_count,topic_counts,available,everyone) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[id,q.name,q.description,q.durationMinutes,q.questionCount,JSON.stringify(q.topicCounts),q.available,q.everyone]);await saveQbankMembers(c,id,q);
+ await c.query('INSERT INTO qbanks(id,name,description,duration_minutes,question_count,topic_counts,available,everyone,proctored,warnings_allowed,shuffle_options) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',[id,q.name,q.description,q.durationMinutes,q.questionCount,JSON.stringify(q.topicCounts),q.available,q.everyone,q.proctored,q.warningsAllowed,q.shuffleOptions]);await saveQbankMembers(c,id,q);
 });res.status(201).json({id});});
 app.put('/api/admin/qbanks/:id',async(req,res)=>{const q=normalizeQbank(req.body);await transaction(async c=>{
  const {rows:[b]}=await c.query('SELECT id FROM qbanks WHERE id=$1 FOR UPDATE',[req.params.id]);demand(b,'Q bank not found.',404);
  await c.query("SELECT pg_advisory_xact_lock(hashtext('quiznest-qbank-names'))");await demandFreeQbankName(c,q.name,b.id);
- await c.query('UPDATE qbanks SET name=$1,description=$2,duration_minutes=$3,question_count=$4,topic_counts=$5,available=$6,everyone=$7 WHERE id=$8',[q.name,q.description,q.durationMinutes,q.questionCount,JSON.stringify(q.topicCounts),q.available,q.everyone,b.id]);await saveQbankMembers(c,b.id,q);
+ await c.query('UPDATE qbanks SET name=$1,description=$2,duration_minutes=$3,question_count=$4,topic_counts=$5,available=$6,everyone=$7,proctored=$9,warnings_allowed=$10,shuffle_options=$11 WHERE id=$8',[q.name,q.description,q.durationMinutes,q.questionCount,JSON.stringify(q.topicCounts),q.available,q.everyone,b.id,q.proctored,q.warningsAllowed,q.shuffleOptions]);await saveQbankMembers(c,b.id,q);
 });res.json({ok:true});});
 // Opening or closing keeps every other setting, even ones the current questions no longer satisfy.
 app.post('/api/admin/qbanks/:id/status',async(req,res)=>{demand(typeof req.body.available==='boolean','Choose whether the Q bank is open.');const r=await pool.query('UPDATE qbanks SET available=$1 WHERE id=$2',[req.body.available,req.params.id]);demand(r.rowCount,'Q bank not found.',404);res.json({ok:true});});
@@ -170,16 +247,17 @@ app.delete('/api/admin/qbanks/:id',async(req,res)=>{await transaction(async c=>{
 // Learners see the open Q banks they may take, with the length an attempt will actually have.
 const accessible="(b.everyone OR EXISTS(SELECT 1 FROM qbank_assignments a WHERE a.qbank_id=b.id AND a.user_id=$1))";
 app.get('/api/qbanks',async(_req,res)=>{await expireAll();const me=res.locals.account.id;
- const {rows}=await pool.query(`SELECT b.id,b.name,b.description,b.duration_minutes,b.question_count,b.topic_counts,COALESCE(r.additional,0) AS additional,
+ const {rows}=await pool.query(`SELECT b.id,b.name,b.description,b.duration_minutes,b.question_count,b.topic_counts,b.proctored,b.warnings_allowed,COALESCE(r.additional,0) AS additional,
   ${topicPool} AS pool
   FROM qbanks b LEFT JOIN qbank_retakes r ON r.qbank_id=b.id AND r.user_id=$1 WHERE b.available AND ${accessible} ORDER BY b.created_at`,[me]);
  const {rows:attempts}=await pool.query('SELECT id,qbank_id,status,result,started_at,submitted_at FROM attempts WHERE user_id=$1 ORDER BY started_at DESC',[me]);
- res.json(rows.map(b=>({id:b.id,name:b.name,description:b.description,duration_minutes:b.duration_minutes,question_count:qbankAttemptLength(b.pool,b.question_count,b.topic_counts),attempts:attempts.filter(a=>a.qbank_id===b.id),allowedAttempts:1+b.additional})));
+ res.json(rows.map(b=>({id:b.id,name:b.name,description:b.description,duration_minutes:b.duration_minutes,question_count:qbankAttemptLength(b.pool,b.question_count,b.topic_counts),proctored:b.proctored,warnings_allowed:b.warnings_allowed,attempts:attempts.filter(a=>a.qbank_id===b.id),allowedAttempts:1+b.additional})));
 });
 // A learner's own history, including attempts at Q banks that have since closed.
 app.get('/api/attempts',async(_req,res)=>{await expireAll();const {rows}=await pool.query('SELECT id,qbank_id,subject_name,status,result,started_at,submitted_at FROM attempts WHERE user_id=$1 ORDER BY started_at DESC',[res.locals.account.id]);res.json(rows);});
 app.post('/api/qbanks/:id/start',async(req,res)=>{
  demand(res.locals.account.role==='student','Use a student account to take assessments.',403);const me=res.locals.account.id;
+ await demandUnlocked(pool,me);const clientId=clientIdOf(req);
  const result=await transaction(async c=>{
   await c.query('SELECT pg_advisory_xact_lock(hashtext($1))',[`${me}:qbank:${req.params.id}`]);
   const {rows:previous}=await c.query('SELECT * FROM attempts WHERE user_id=$1 AND qbank_id=$2 ORDER BY started_at DESC FOR UPDATE',[me,req.params.id]);
@@ -189,9 +267,12 @@ app.post('/api/qbanks/:id/start',async(req,res)=>{
   demand(b?.available,'This Q bank is not available to you.',404);
   demand(previous.length<1+b.additional,'You have completed your allowed attempts. Contact your administrator for a retake.',409);
   const {rows:candidates}=await c.query('SELECT q.id,q.source_id AS "sourceId",q.topic,q.text,q.options,q.correct_option AS "correctOptionId",q.explanation,q.subject_id AS "subjectId",s.name AS "subjectName" FROM qbank_questions qq JOIN questions q ON q.id=qq.question_id JOIN subjects s ON s.id=q.subject_id WHERE qq.qbank_id=$1',[b.id]);
-  const qs=selectQbankQuestions(candidates,b.question_count,b.topic_counts);const config={durationMinutes:b.duration_minutes,questionCount:qs.length,topicCounts:b.topic_counts,qbankId:b.id};
-  const {rows:[a]}=await c.query("INSERT INTO attempts(id,user_id,qbank_id,subject_name,questions,config,started_at,expires_at) VALUES($1,$2,$3,$4,$5,$6,clock_timestamp(),clock_timestamp()+($7 * interval '1 minute')) RETURNING *",[randomUUID(),me,b.id,b.name,JSON.stringify(qs),JSON.stringify(config),b.duration_minutes]);return a;
- });res.json(serializeAttempt(result,false));
+  const proctoring:Proctoring={proctored:b.proctored,warningsAllowed:b.warnings_allowed,shuffleOptions:b.shuffle_options};
+  const picked=selectQbankQuestions(candidates,b.question_count,b.topic_counts),qs=b.shuffle_options?picked.map(shuffleAnswerOptions):picked;
+  const config={durationMinutes:b.duration_minutes,questionCount:qs.length,topicCounts:b.topic_counts,qbankId:b.id,proctoring};
+  // The starting tab holds a proctored attempt from the first moment.
+  const {rows:[a]}=await c.query("INSERT INTO attempts(id,user_id,qbank_id,subject_name,questions,config,started_at,expires_at,client_id,client_seen_at) VALUES($1,$2,$3,$4,$5,$6,clock_timestamp(),clock_timestamp()+($7 * interval '1 minute'),$8,CASE WHEN $8::uuid IS NULL THEN NULL ELSE clock_timestamp() END) RETURNING *",[randomUUID(),me,b.id,b.name,JSON.stringify(qs),JSON.stringify(config),b.duration_minutes,b.proctored?clientId:null]);return a;
+ });res.json({...serializeAttempt(result,false,{holder:!!clientId&&result.client_id===clientId}),proctor:await proctorState(pool,result)});
 });
 app.get('/api/admin/attempts',async(_req,res)=>{await expireAll();const {rows}=await pool.query('SELECT t.id,t.user_id,t.qbank_id,t.subject_name,t.status,t.started_at,t.expires_at,t.submitted_at,t.result,a.name,a.phone FROM attempts t JOIN accounts a ON a.id=t.user_id ORDER BY t.started_at DESC LIMIT 1000');res.json(rows);});
 async function finalize(c:PoolClient,a:any,expired:boolean){if(a.status!=='in_progress')return a;const result=grade(a.questions,a.answers);const {rows:[updated]}=await c.query("WITH t AS MATERIALIZED (SELECT clock_timestamp() AS now) UPDATE attempts SET status=CASE WHEN $1 OR expires_at<=t.now THEN 'expired' ELSE 'submitted' END,submitted_at=CASE WHEN $1 OR expires_at<=t.now THEN expires_at ELSE t.now END,finalized_at=t.now,result=$2 FROM t WHERE id=$3 RETURNING attempts.*",[expired,JSON.stringify(result),a.id]);Object.assign(a,updated);return a;}
@@ -199,28 +280,77 @@ async function finalizeIfExpired(c:PoolClient,a:any){if(a.status==='in_progress'
  const {rows:[clock]}=await c.query('SELECT clock_timestamp() AS now');if(deadlineExpired(a.expires_at,clock.now))await finalize(c,a,true);
 }return a;}
 async function expireAll(){await transaction(async c=>{const {rows}=await c.query("SELECT * FROM attempts WHERE status='in_progress' AND expires_at<=clock_timestamp() FOR UPDATE SKIP LOCKED");for(const a of rows)await finalize(c,a,true);});}
-function serializeAttempt(a:any,admin:boolean){return {id:a.id,userId:a.user_id,qbankId:a.qbank_id,subject:a.subject_name,status:a.status,startedAt:a.started_at,expiresAt:a.expires_at,submittedAt:a.submitted_at,finalizedAt:a.finalized_at,serverNow:new Date().toISOString(),monitoring:{offscreenMs:Number(a.offscreen_ms||0),lastSeen:a.monitoring_last_seen},questions:admin?a.questions:a.status==='in_progress'?a.questions.map(publicQuestion):[],answers:a.status==='in_progress'||admin?a.answers:{},reviewFlags:a.review_flags,result:a.result,config:a.config};}
+/** A learner sees a proctored attempt's questions only from the tab holding it. */
+function serializeAttempt(a:any,admin:boolean,{holder=false}:{holder?:boolean}={}){const withheld=!admin&&a.status==='in_progress'&&!!proctoringOf(a)&&!holder;return {id:a.id,userId:a.user_id,qbankId:a.qbank_id,subject:a.subject_name,status:a.status,startedAt:a.started_at,expiresAt:a.expires_at,submittedAt:a.submitted_at,finalizedAt:a.finalized_at,serverNow:new Date().toISOString(),monitoring:{offscreenMs:Number(a.offscreen_ms||0),lastSeen:a.monitoring_last_seen},questions:admin?a.questions:a.status==='in_progress'&&!withheld?a.questions.map(publicQuestion):[],claimRequired:withheld,proctoring:proctoringOf(a),answers:a.status==='in_progress'||admin?a.answers:{},reviewFlags:a.review_flags,result:a.result,config:a.config};}
 app.get('/api/attempts/:id/monitoring',async(req,res)=>{
- const {rows:[a]}=await pool.query('SELECT user_id,offscreen_ms,monitoring_last_seen FROM attempts WHERE id=$1',[req.params.id]);
+ const {rows:[a]}=await pool.query('SELECT user_id,offscreen_ms,monitoring_last_seen,config FROM attempts WHERE id=$1',[req.params.id]);
  demand(a&&(res.locals.account.role==='admin'||a.user_id===res.locals.account.id),'Assessment not found.',404);
  const {rows:events}=await pool.query('SELECT id,kind,observed_at,received_at,hidden,fullscreen,offscreen_ms FROM attempt_monitor_events WHERE attempt_id=$1 ORDER BY observed_at,received_at',[req.params.id]);
- res.json({offscreenMs:Number(a.offscreen_ms),lastSeen:a.monitoring_last_seen,events:res.locals.account.role==='admin'?events:[]});
+ const {rows:violations}=await pool.query('SELECT id,kind,detail,observed_at,received_at,outcome FROM attempt_violations WHERE attempt_id=$1 ORDER BY observed_at,received_at',[req.params.id]);
+ res.json({offscreenMs:Number(a.offscreen_ms),lastSeen:a.monitoring_last_seen,events:res.locals.account.role==='admin'?events:[],proctored:!!proctoringOf(a),violations:violations.map(v=>({...v,rule:violationRules[v.kind as ViolationKind]||v.kind}))});
 });
+// Monitoring uploads double as the proctoring heartbeat: they keep this tab's claim on the attempt, report its state for
+// the live view, and turn rule-breaking events into warnings or a lock. A tab that has lost its claim is told so.
 app.post('/api/attempts/:id/monitoring',async(req,res)=>{
+ const clientId=clientIdOf(req);
  const result=await transaction(async c=>{
   const {rows:[a]}=await c.query('SELECT * FROM attempts WHERE id=$1 AND user_id=$2 FOR UPDATE',[req.params.id,res.locals.account.id]);demand(a,'Assessment not found.',404);
   const now=Date.now(),start=new Date(a.started_at).getTime(),end=Math.min(now,new Date(a.submitted_at||a.expires_at).getTime());
-  const events=validateMonitorEvents(req.body.events,start,end);let added=0;
-  for(const e of events){const inserted=await c.query('INSERT INTO attempt_monitor_events(attempt_id,id,kind,observed_at,hidden,fullscreen,offscreen_ms) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING',[a.id,e.id,e.kind,e.observedAt,e.hidden,e.fullscreen,e.offscreenMs]);if(inserted.rowCount)added+=e.offscreenMs;}
+  const events=validateMonitorEvents(req.body.events,start,end);let added=0;const fresh:typeof events=[];
+  for(const e of events){const inserted=await c.query('INSERT INTO attempt_monitor_events(attempt_id,id,kind,observed_at,hidden,fullscreen,offscreen_ms) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING',[a.id,e.id,e.kind,e.observedAt,e.hidden,e.fullscreen,e.offscreenMs]);if(inserted.rowCount){added+=e.offscreenMs;fresh.push(e);}}
   const {rows:[updated]}=await c.query('UPDATE attempts SET offscreen_ms=LEAST(offscreen_ms+$1,$2),monitoring_last_seen=clock_timestamp() WHERE id=$3 RETURNING *',[added,Math.max(0,end-start),a.id]);
-  return {offscreenMs:Number(updated.offscreen_ms),lastSeen:updated.monitoring_last_seen};
+  let proctor=null;
+  if(proctoringOf(a)){
+   const outcomes=[];let holder=false,superseded=false;
+   if(a.status==='in_progress'&&clientId){
+    const closing=events.some(e=>e.kind==='page_leave'||e.kind==='leaving_hidden');
+    const at=await dbNow(c),state=await claimAttempt(c,a,clientId,at,{heartbeat:true,closing});superseded=state==='busy';holder=state==='held'||state==='claimed';
+    if(holder){
+     const latest=events.reduce((x,y)=>Date.parse(y.observedAt)>=Date.parse(x.observedAt)?y:x);
+     await c.query('UPDATE attempts SET client_hidden=$2,client_fullscreen=$3 WHERE id=$1',[a.id,latest.hidden,latest.fullscreen]);
+     // Another tab or device tried to open the attempt while this one was still active.
+     if(state==='held'&&a.contender_at&&at.getTime()-new Date(a.contender_at).getTime()<CLAIM_STALE_MS){
+      await c.query('UPDATE attempts SET contender_at=NULL WHERE id=$1',[a.id]);const r=await recordViolation(c,a,{kind:'second_tab',observedAt:a.contender_at});if(r)outcomes.push(r);
+     }
+    }
+   }
+   // Only the tab holding the attempt can break a rule. Events from a tab without the claim, or uploaded after the attempt ended, are recorded only.
+   for(const e of fresh){const kind=violationForEvent[e.kind];if(!kind)continue;const r=await recordViolation(c,holder?a:{...a,status:'not_holder'},{id:e.id,kind,observedAt:e.observedAt});if(r)outcomes.push(r);}
+   proctor={...await proctorState(c,a),outcomes,superseded};
+  }
+  return {offscreenMs:Number(updated.offscreen_ms),lastSeen:updated.monitoring_last_seen,proctor};
  });res.json(result);
 });
-app.get('/api/attempts/:id',async(req,res)=>{const admin=res.locals.account.role==='admin';const a=await transaction(async c=>{const {rows:[a]}=await c.query('SELECT * FROM attempts WHERE id=$1 FOR UPDATE',[req.params.id]);demand(a&&(admin||a.user_id===res.locals.account.id),'Assessment not found.',404);return finalizeIfExpired(c,a);});res.json(serializeAttempt(a,admin));});
+app.post('/api/attempts/:id/claim',async(req,res)=>{
+ const clientId=clientIdOf(req);demand(clientId,'Reload the page to open this assessment.');
+ const out=await transaction(async c=>{
+  const {rows:[a]}=await c.query('SELECT * FROM attempts WHERE id=$1 AND user_id=$2 FOR UPDATE',[req.params.id,res.locals.account.id]);demand(a,'Assessment not found.',404);
+  await finalizeIfExpired(c,a);
+  if(a.status!=='in_progress'||!proctoringOf(a))return {a,state:'held'};
+  await demandUnlocked(c,a.user_id);
+  return {a,state:await claimAttempt(c,a,clientId,await dbNow(c))};
+ });
+ if(out.state==='busy')return res.status(409).json({error:BUSY,busy:true});
+ res.json({...serializeAttempt(out.a,false,{holder:true}),proctor:await proctorState(pool,out.a)});
+});
+// Sent with keepalive when the page closes or reloads, so the next page can claim the attempt straight away.
+app.post('/api/attempts/:id/release',async(req,res)=>{
+ const clientId=clientIdOf(req);
+ if(clientId)await pool.query("UPDATE attempts SET client_id=NULL,client_seen_at=clock_timestamp(),contender_at=NULL,released_client_id=$3 WHERE id=$1 AND user_id=$2 AND client_id=$3 AND status='in_progress'",[req.params.id,res.locals.account.id,clientId]);
+ res.json({ok:true});
+});
+/** Answers and submissions need an unlocked account, and for a proctored attempt, the tab that holds it. */
+async function demandHolder(c:Queryable,a:any,req:express.Request){
+ await demandUnlocked(c,a.user_id);if(!proctoringOf(a))return;
+ const clientId=clientIdOf(req);demand(clientId,'Reload the page to continue this proctored assessment.',409);
+ demand(await claimAttempt(c,a,clientId,await dbNow(c))!=='busy',BUSY,409);
+}
+app.get('/api/attempts/:id',async(req,res)=>{const admin=res.locals.account.role==='admin';const a=await transaction(async c=>{const {rows:[a]}=await c.query('SELECT * FROM attempts WHERE id=$1 FOR UPDATE',[req.params.id]);demand(a&&(admin||a.user_id===res.locals.account.id),'Assessment not found.',404);return finalizeIfExpired(c,a);});const clientId=clientIdOf(req);res.json(serializeAttempt(a,admin,{holder:!!clientId&&a.client_id===clientId}));});
 app.put('/api/attempts/:id/answer',async(req,res)=>{
  const outcome=await transaction(async c=>{
   const {rows:[a]}=await c.query('SELECT * FROM attempts WHERE id=$1 AND user_id=$2 FOR UPDATE',[req.params.id,res.locals.account.id]);demand(a,'Assessment not found.',404);await finalizeIfExpired(c,a);
   if(a.status!=='in_progress')return {locked:true,attempt:serializeAttempt(a,false)};
+  await demandHolder(c,a,req);
   const q=a.questions.find((q:Question)=>q.id===req.body.questionId);demand(q,'Question not found.');demand(req.body.optionId===null||q.options.some((o:any)=>o.id===req.body.optionId),'Choose a valid option.');
   const answers={...a.answers};if(req.body.optionId===null)delete answers[q.id];else answers[q.id]=req.body.optionId;
   const flags=new Set<string>(a.review_flags);if(typeof req.body.review==='boolean'){if(req.body.review)flags.add(q.id);else flags.delete(q.id);}
@@ -228,7 +358,7 @@ app.put('/api/attempts/:id/answer',async(req,res)=>{
   if(!saved.rowCount){await finalize(c,a,true);return {locked:true,attempt:serializeAttempt(a,false)};}return {saved:true};
  });res.status('locked'in outcome?409:200).json(outcome);
 });
-app.post('/api/attempts/:id/submit',async(req,res)=>{const a=await transaction(async c=>{const {rows:[a]}=await c.query('SELECT * FROM attempts WHERE id=$1 AND user_id=$2 FOR UPDATE',[req.params.id,res.locals.account.id]);demand(a,'Assessment not found.',404);await finalizeIfExpired(c,a);return finalize(c,a,false);});res.json(serializeAttempt(a,false));});
+app.post('/api/attempts/:id/submit',async(req,res)=>{const a=await transaction(async c=>{const {rows:[a]}=await c.query('SELECT * FROM attempts WHERE id=$1 AND user_id=$2 FOR UPDATE',[req.params.id,res.locals.account.id]);demand(a,'Assessment not found.',404);await finalizeIfExpired(c,a);if(a.status==='in_progress')await demandHolder(c,a,req);return finalize(c,a,false);});res.json(serializeAttempt(a,false));});
 app.use('/api',(_req,res)=>res.status(404).json({error:'API endpoint not found.'}));
 app.use(express.static(path.resolve('dist/web'),{maxAge:'1h',setHeaders:(res,file)=>{if(file.endsWith('.html'))res.setHeader('Cache-Control','no-cache');}}));
 app.get('/{*path}',(_req,res)=>res.set('Cache-Control','no-cache').sendFile(path.resolve('dist/web/index.html')));

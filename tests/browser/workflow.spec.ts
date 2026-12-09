@@ -17,6 +17,8 @@ test('administrator builds a subject and a Q bank; a learner added later can sta
  await page.getByLabel('Time limit (minutes)').fill('5');await page.getByLabel('Questions per attempt').fill('2');await page.getByLabel('Set how many questions come from each topic').check();
  await expect(page.getByRole('spinbutton',{name:/^Fundamentals/})).toHaveValue('2');await expect(page.getByLabel('Questions per attempt')).toBeDisabled();
  await page.getByLabel('All learners, including ones added later').check();await expect(page.getByLabel('Search learners to assign')).toHaveCount(0);
+ // This first Q bank checks the advisory monitoring, so it is not proctored.
+ await page.getByLabel('Proctored',{exact:true}).uncheck();await expect(page.getByLabel('Warnings before locking')).toHaveCount(0);
  await page.getByRole('button',{name:'Create Q bank',exact:true}).click();await expect(page.getByText(`Q bank "${name}" created and open to all learners.`,{exact:true})).toBeVisible();
  await page.getByRole('button',{name:'Students',exact:true}).click();await page.getByRole('button',{name:'+ Add learner'}).click();const phone=`888${String(Date.now()).slice(-9)}`;await page.getByLabel('Full name').fill('Browser Learner');await page.getByLabel('Phone number',{exact:true}).fill(phone);await page.getByLabel('Temporary password',{exact:true}).fill('Browser-Temporary-123!');await page.getByRole('button',{name:'Create learner',exact:true}).click();await expect(page.getByRole('cell',{name:phone,exact:true})).toBeVisible();
  const context=await browser.newContext({baseURL:process.env.TEST_BASE_URL||'http://localhost:8090'});const student=await context.newPage();await student.goto('/');await student.getByLabel('Phone number',{exact:true}).fill(phone);await student.getByLabel('Password',{exact:true}).fill('Browser-Temporary-123!');await student.getByRole('button',{name:'Sign in',exact:true}).click();await student.getByLabel('Temporary password',{exact:true}).fill('Browser-Temporary-123!');await student.getByLabel('New password',{exact:true}).fill('Browser-Personal-123!');await student.getByLabel('Confirm new password').fill('Browser-Personal-123!');await student.getByRole('button',{name:'Save new password'}).click();
@@ -53,7 +55,9 @@ test('administrator builds a subject and a Q bank; a learner added later can sta
  await learner.getByLabel('Phone number',{exact:true}).fill(phone);await learner.getByLabel('Password',{exact:true}).fill('Browser-Personal-123!');await learner.getByRole('button',{name:'Sign in',exact:true}).click();
  await expect(learner.getByRole('heading',{name:'Your assessments'})).toBeVisible();
  const qbankCard=learner.locator('article').filter({has:learner.getByRole('heading',{name:qbankName,exact:true})});await qbankCard.getByRole('button',{name:'View assessment'}).click();
- await learner.getByRole('button',{name:'Start assessment',exact:true}).click();await expect(learner.getByText('Question 1 of 2',{exact:true})).toBeVisible();await learnerContext.close();
+ // New Q banks are proctored: the learner must accept the rules before starting.
+ const startButton=learner.getByRole('button',{name:'Start assessment',exact:true});await expect(startButton).toBeDisabled();await learner.getByLabel('I understand these rules').check();
+ await startButton.click();await expect(learner.getByText('Question 1 of 2',{exact:true})).toBeVisible();await learnerContext.close();
 });
 test('mobile sign-in fits the viewport and shows its release version',async({page})=>{await page.setViewportSize({width:390,height:844});await page.goto('/');await expect(page.getByRole('heading',{name:'Welcome back'})).toBeVisible();await expect(page.locator('.login-version')).toContainText(/1\.0\.0-\d+/);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);await page.screenshot({path:'.local/mobile-preview.png',fullPage:true});});
 test('themed selects open as a bottom sheet on phones',async({page})=>{
@@ -63,4 +67,44 @@ test('themed selects open as a bottom sheet on phones',async({page})=>{
  const sheet=page.getByRole('dialog',{name:'Assessment status'});await expect(sheet).toBeVisible();await expect(sheet.getByRole('option',{name:'All statuses',exact:true})).toHaveAttribute('aria-selected','true');
  await sheet.getByRole('option',{name:'Submitted',exact:true}).click();await expect(sheet).toHaveCount(0);await expect(status).toHaveText('Submitted');
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth)).toBe(true);
+});
+test('proctored assessment: a tab switch locks the account with a reason; the administrator unlocks and the learner continues',async({browser,page})=>{
+ await page.goto('/');await page.getByLabel('Phone number',{exact:true}).fill(process.env.ADMIN_PHONE!);await page.getByLabel('Password',{exact:true}).fill(process.env.ADMIN_PASSWORD!);await page.getByRole('button',{name:'Sign in',exact:true}).click();
+ await expect(page.getByRole('heading',{name:'A clearer picture of progress'})).toBeVisible();
+ // Set up through the API: a subject with the Docker bank, a learner, and a proctored Q bank with no warnings.
+ const {csrf}=await (await page.request.get('/api/me')).json();const post=async(url:string,data:unknown)=>{const r=await page.request.post(`/api${url}`,{data,headers:{'x-csrf-token':csrf}});expect(r.ok(),await r.text()).toBe(true);return r.json();};
+ const stamp=Date.now(),subject=await post('/admin/subjects',{name:`Proctored Subject ${stamp}`});const preview=await post(`/admin/subjects/${subject.id}/prepared-preview`,{bank:'docker'});await post(`/admin/imports/${preview.id}/confirm`,{});
+ const questionIds=(await (await page.request.get('/api/admin/questions')).json()).filter((q:any)=>q.subjectId===subject.id).map((q:any)=>q.id);
+ const phone=`66${String(stamp).slice(-9)}`,learner=await post('/admin/students',{name:'Proctored Learner',phone,password:'temp'});
+ const qbankName=`Proctored Q bank ${stamp}`;await post('/admin/qbanks',{name:qbankName,description:'',durationMinutes:10,questionCount:3,topicCounts:{},available:true,everyone:false,questionIds,userIds:[learner.id],proctored:true,warningsAllowed:0});
+ const context=await browser.newContext({baseURL:process.env.TEST_BASE_URL||'http://localhost:8090'});const student=await context.newPage();
+ const signIn=await (await context.request.post('/api/login',{data:{phone,password:'temp'}})).json();expect((await context.request.post('/api/password',{data:{currentPassword:'temp',password:'mine'},headers:{'x-csrf-token':signIn.csrf}})).ok()).toBe(true);
+ await student.goto('/');const card=student.locator('article').filter({has:student.getByRole('heading',{name:qbankName,exact:true})});await card.getByRole('button',{name:'View assessment'}).click();
+ await expect(student.getByRole('heading',{name:'This assessment is proctored'})).toBeVisible();await expect(student.getByText('Breaking any rule locks your account',{exact:false})).toBeVisible();
+ await student.getByLabel('I understand these rules').check();await student.getByRole('button',{name:'Start assessment',exact:true}).click();
+ await expect(student.getByText('Question 1 of 3',{exact:true})).toBeVisible();await expect(student.getByLabel('Assessment proctoring')).toContainText('Breaking a rule now locks your account.');
+ await expect(student.locator('.question-panel .watermark')).toHaveCount(1);
+ await student.getByRole('radio').first().check();await expect(student.getByText('All changes saved',{exact:true})).toBeVisible();
+ await student.keyboard.press('Control+C');
+ await student.screenshot({path:'.local/proctored-preview.png',fullPage:true});
+ // Switching tabs: the page reports it at once and the server locks the account.
+ await student.evaluate(()=>{Object.defineProperty(document,'hidden',{configurable:true,get:()=>true});document.dispatchEvent(new Event('visibilitychange'));});
+ const gate=student.getByRole('alert').filter({hasText:'Your account is locked'});await expect(gate).toBeVisible();
+ await expect(gate).toContainText(`Switched to another tab or minimized the browser during "${qbankName}".`);await expect(student.getByText('Question 1 of 3',{exact:true})).toHaveCount(0);
+ await student.evaluate(()=>{Object.defineProperty(document,'hidden',{configurable:true,get:()=>false});document.dispatchEvent(new Event('visibilitychange'));});
+ await student.screenshot({path:'.local/locked-preview.png',fullPage:true});
+ // The administrator sees who is locked and why, and unlocks from Live proctoring.
+ await page.getByRole('button',{name:'Live proctoring',exact:true}).click();const lockedRow=page.locator('.locked-list li').filter({hasText:'Proctored Learner'});
+ await expect(lockedRow).toContainText('Switched to another tab or minimized the browser');await expect(page.getByRole('row').filter({hasText:phone})).toContainText('Locked');
+ await page.screenshot({path:'.local/live-preview.png',fullPage:true});
+ await lockedRow.getByRole('button',{name:'Unlock',exact:true}).click();const dialog=page.getByRole('dialog',{name:'Unlock Proctored Learner?'});await expect(dialog).toContainText('Locked automatically');
+ await dialog.getByLabel('Note (optional)').fill('Checked with the learner');await dialog.getByRole('button',{name:'Unlock account',exact:true}).click();await expect(page.getByText('Proctored Learner is unlocked and can continue.',{exact:true})).toBeVisible();
+ // The learner's page notices within seconds and carries on with the saved answer.
+ await expect(student.getByText('Question 1 of 3',{exact:true})).toBeVisible({timeout:15000});await expect(student.getByRole('radio').first()).toBeChecked();
+ await student.getByRole('button',{name:'Submit assessment',exact:true}).click();await student.getByRole('button',{name:'Submit now',exact:true}).click();await expect(student.getByRole('heading',{name:'A starting point for what’s next.'})).toBeVisible();
+ // The review shows each rule break and what it did; blocked copying is in the event log.
+ await page.getByRole('button',{name:'Assessments',exact:true}).click();await page.getByLabel('Search assessments').fill(qbankName);await page.getByRole('button',{name:'View assessment',exact:true}).click();
+ await expect(page.getByRole('cell',{name:'Switched to another tab or minimized the browser',exact:true})).toBeVisible();await expect(page.getByRole('cell',{name:'Locked account',exact:true})).toBeVisible();
+ await page.getByText(/Timestamped event log/).click();await expect(page.getByRole('cell',{name:'copy blocked',exact:true})).toBeVisible();
+ await context.close();
 });
