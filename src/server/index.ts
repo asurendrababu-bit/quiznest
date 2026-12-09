@@ -1,0 +1,140 @@
+import express from 'express';
+import helmet from 'helmet';
+import {rateLimit} from 'express-rate-limit';
+import multer from 'multer';
+import {randomUUID} from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import {pool,transaction} from './db.js';
+import {AppError,demand,normalizePhone,selectQuestions,validateConfig,publicQuestion,grade,deadlineExpired,type Question} from './domain.js';
+import {hashPassword,verifyPassword,sessionHash,secret} from './security.js';
+import {parseWorkbook} from './importer.js';
+import type {PoolClient} from 'pg';
+for(const key of ['SESSION_SECRET','DB_PASSWORD','ADMIN_PHONE','ADMIN_PASSWORD'])if(!process.env[key])throw Error(`Missing environment variable: ${key}`);
+if(process.env.SESSION_SECRET!.length<32)throw Error('SESSION_SECRET must be at least 32 characters.');
+if(!['disable','verify-full'].includes(process.env.DB_SSL_MODE||'disable'))throw Error('DB_SSL_MODE must be disable or verify-full.');
+const origin=process.env.APP_ORIGIN||'http://localhost:8090';
+const cookieSecure=process.env.SESSION_COOKIE_SECURE==='true';
+const app=express();app.disable('x-powered-by');app.set('trust proxy',Number(process.env.TRUST_PROXY||0));
+app.use(helmet({contentSecurityPolicy:{directives:{'upgrade-insecure-requests':null}},strictTransportSecurity:cookieSecure?undefined:false}));
+app.use('/api',(_req,res,next)=>{res.set('Cache-Control','no-store');next();});
+app.use(express.json({limit:'100kb'}));
+app.use((req,res,next)=>{if(!['GET','HEAD','OPTIONS'].includes(req.method)){
+ if(req.headers.origin&&req.headers.origin!==origin)return res.status(403).json({error:'Request origin not allowed.'});
+ if(!req.is('application/json')&&!req.is('multipart/form-data'))return res.status(415).json({error:'JSON or an Excel file is required.'});
+}next();});
+app.get('/health',async(_req,res)=>{await pool.query('SELECT 1');res.json({status:'ok'});});
+function info(component:string){return JSON.parse(fs.readFileSync(path.resolve('metadata',`${component}.json`),'utf8'));}
+app.get(['/info','/api/info'],(_req,res)=>res.json(info('api')));
+app.get('/ui-info',(_req,res)=>res.json(info('ui')));
+const authLimiter=rateLimit({windowMs:15*60*1000,limit:30,skipSuccessfulRequests:true,standardHeaders:'draft-7',legacyHeaders:false,message:{error:'Too many sign-in attempts. Try again later.'}});
+function userDTO(u:any){return {id:u.id,name:u.name,phone:u.phone,role:u.role,mustChangePassword:u.must_change_password};}
+const cookie=(token:string)=>`qn_session=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Number(process.env.SESSION_TTL_HOURS||12)*3600}${cookieSecure?'; Secure':''}`;
+app.post('/api/login',authLimiter,async(req,res)=>{
+ const phone=normalizePhone(req.body.phone);const {rows:[user]}=await pool.query('SELECT * FROM accounts WHERE phone=$1 AND active=true',[phone]);
+ const valid=await verifyPassword(req.body.password,user?.password_hash||dummyHash);
+ demand(user&&valid,'Phone number or password is incorrect.',401);
+ const token=secret(),csrf=secret();await pool.query("INSERT INTO sessions(token_hash,user_id,csrf_token,expires_at) VALUES($1,$2,$3,now()+($4 * interval '1 hour'))",[sessionHash(token),user.id,csrf,Number(process.env.SESSION_TTL_HOURS||12)]);
+ res.setHeader('Set-Cookie',cookie(token));res.json({user:userDTO(user),csrf});
+});
+app.use('/api',async(req,res,next)=>{
+ const token=req.headers.cookie?.split(';').map(x=>x.trim()).find(x=>x.startsWith('qn_session='))?.slice(11);
+ if(!token)return res.status(401).json({error:'Please sign in.'});
+ const {rows:[session]}=await pool.query('SELECT a.*,s.csrf_token,s.token_hash FROM sessions s JOIN accounts a ON a.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>now() AND a.active=true',[sessionHash(token)]);
+ if(!session)return res.status(401).json({error:'Your session expired. Please sign in.'});
+ res.locals.account=session;
+ if(req.method!=='GET'&&req.headers['x-csrf-token']!==session.csrf_token)return res.status(403).json({error:'Session verification failed. Refresh and try again.'});
+ if(session.must_change_password&&!['/me','/password','/logout'].includes(req.path))return res.status(403).json({error:'Change your temporary password first.'});
+ next();
+});
+app.get('/api/me',(_req,res)=>res.json({user:userDTO(res.locals.account),csrf:res.locals.account.csrf_token}));
+app.post('/api/logout',async(_req,res)=>{await pool.query('DELETE FROM sessions WHERE token_hash=$1',[res.locals.account.token_hash]);res.setHeader('Set-Cookie','qn_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');res.json({ok:true});});
+app.post('/api/password',async(req,res)=>{
+ demand(await verifyPassword(req.body.currentPassword,res.locals.account.password_hash),'Current password is incorrect.');
+ const hash=await hashPassword(req.body.password);await transaction(async c=>{await c.query('UPDATE accounts SET password_hash=$1,must_change_password=false WHERE id=$2',[hash,res.locals.account.id]);await c.query('DELETE FROM sessions WHERE user_id=$1 AND token_hash<>$2',[res.locals.account.id,res.locals.account.token_hash]);});res.json({ok:true});
+});
+app.use('/api/admin',(_req,res,next)=>{if(res.locals.account.role!=='admin')return res.status(403).json({error:'Administrator access required.'});next();});
+const preparedBanks=[
+ {id:'docker',name:'Docker',file:'Docker_MCQ_Question_Bank.xlsx',quotas:{'Fundamentals':3,'Container commands':3,'Image building':5,'Multi-stage builds':3,'Volumes':2,'Networking':2,'Docker Compose':5,'Troubleshooting and security':2}},
+ {id:'aws',name:'AWS',file:'AWS_MCQ_Question_Bank.xlsx',quotas:{'EC2':3,'S3':3,'SQS':3,'Lambda':3,'VPC':3,'ECS, Fargate and ECR':3,'Container jobs':2,'IAM':3,'Related basics':2}},
+ {id:'playwright',name:'Playwright',file:'Playwright_MCQ_Question_Bank.xlsx',quotas:{'Fundamentals and setup':3,'Locators':4,'Page actions':3,'Assertions and waiting':4,'Fixtures and isolation':3,'API and network basics':2,'Configuration and execution':3,'Debugging and reliability':3}}
+];
+app.get('/api/admin/banks',(_req,res)=>res.json(preparedBanks.map(({file,...b})=>b)));
+app.post('/api/admin/subjects/:id/prepared-preview',async(req,res)=>{
+ const b=preparedBanks.find(b=>b.id===req.body.bank);demand(b,'Prepared bank not found.',404);
+ const {rows:[s]}=await pool.query('SELECT * FROM subjects WHERE id=$1',[req.params.id]);demand(s,'Subject not found.',404);
+ const parsed=await parseWorkbook(fs.readFileSync(path.resolve('data/banks',b.file)));const id=randomUUID();
+ await pool.query("INSERT INTO import_previews(id,subject_id,user_id,subject_revision,questions,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '20 minutes')",[id,s.id,res.locals.account.id,s.revision,JSON.stringify(parsed)]);
+ res.json({id,subject:s.name,count:parsed.length,existingCount:(await pool.query('SELECT count(*)::integer n FROM questions WHERE subject_id=$1',[s.id])).rows[0].n,topics:countTopics(parsed),sample:parsed.slice(0,3).map(publicQuestion)});
+});
+app.get('/api/admin/students',async(_req,res)=>{const {rows}=await pool.query("SELECT id,name,phone,active,created_at FROM accounts WHERE role='student' ORDER BY created_at DESC");res.json(rows);});
+app.post('/api/admin/students',async(req,res)=>{const name=String(req.body.name||'').trim(),phone=normalizePhone(req.body.phone);demand(name.length>=2&&name.length<=100,'Enter a name of 2–100 characters.');const hash=await hashPassword(req.body.password);const {rows:[u]}=await pool.query("INSERT INTO accounts(id,name,phone,password_hash,role) VALUES($1,$2,$3,$4,'student') RETURNING id,name,phone,active",[randomUUID(),name,phone,hash]);res.status(201).json(u);});
+app.post('/api/admin/students/:id/reset-password',async(req,res)=>{const hash=await hashPassword(req.body.password);await transaction(async c=>{const r=await c.query("UPDATE accounts SET password_hash=$1,must_change_password=true WHERE id=$2 AND role='student' RETURNING id",[hash,req.params.id]);demand(r.rowCount,'Student not found.',404);await c.query('DELETE FROM sessions WHERE user_id=$1',[req.params.id]);});res.json({ok:true});});
+app.post('/api/admin/students/:id/status',async(req,res)=>{demand(typeof req.body.active==='boolean','Active must be true or false.');const r=await pool.query("UPDATE accounts SET active=$1 WHERE id=$2 AND role='student'",[req.body.active,req.params.id]);demand(r.rowCount,'Student not found.',404);res.json({ok:true});});
+app.post('/api/admin/retakes',async(req,res)=>{const {studentId,subjectId}=req.body;await transaction(async c=>{await c.query('SELECT pg_advisory_xact_lock(hashtext($1))',[`${studentId}:${subjectId}`]);const {rows:[u]}=await c.query("SELECT id FROM accounts WHERE id=$1 AND role='student'",[studentId]);demand(u,'Student not found.',404);const {rows:[s]}=await c.query('SELECT id FROM subjects WHERE id=$1',[subjectId]);demand(s,'Subject not found.',404);await c.query('INSERT INTO attempt_allowances(user_id,subject_id,additional) VALUES($1,$2,1) ON CONFLICT(user_id,subject_id) DO UPDATE SET additional=attempt_allowances.additional+1',[studentId,subjectId]);});res.json({ok:true});});
+app.get('/api/admin/subjects',async(_req,res)=>res.json(await subjects(true)));
+app.get('/api/subjects',async(_req,res)=>{await expireAll();const list=await subjects(false);const {rows}=await pool.query('SELECT id,subject_id,status,result,started_at,submitted_at FROM attempts WHERE user_id=$1 ORDER BY started_at DESC',[res.locals.account.id]);const {rows:allowances}=await pool.query('SELECT * FROM attempt_allowances WHERE user_id=$1',[res.locals.account.id]);res.json(list.map((s:any)=>({...s,attempts:rows.filter(a=>a.subject_id===s.id),allowedAttempts:1+(allowances.find(a=>a.subject_id===s.id)?.additional||0)})));});
+async function subjects(admin:boolean){const {rows}=await pool.query(`SELECT s.*,COALESCE((SELECT jsonb_object_agg(t.topic,t.n) FROM (SELECT topic,count(*)::integer n FROM questions WHERE subject_id=s.id GROUP BY topic) t),'{}'::jsonb) AS topic_available,(SELECT count(*)::integer FROM questions WHERE subject_id=s.id) AS bank_count FROM subjects s ${admin?'':'WHERE s.available=true'} ORDER BY s.created_at`);return rows;}
+app.post('/api/admin/subjects',async(req,res)=>{const name=String(req.body.name||'').trim();demand(name.length>=2&&name.length<=100,'Subject name must be 2–100 characters.');const {rows:[s]}=await pool.query('INSERT INTO subjects(id,name,description) VALUES($1,$2,$3) RETURNING *',[randomUUID(),name,String(req.body.description||'').slice(0,500)]);res.status(201).json(s);});
+app.put('/api/admin/subjects/:id/config',async(req,res)=>{await transaction(async c=>{const {rows:[s]}=await c.query('SELECT * FROM subjects WHERE id=$1 FOR UPDATE',[req.params.id]);demand(s,'Subject not found.',404);const {rows:counts}=await c.query('SELECT topic,count(*)::integer n FROM questions WHERE subject_id=$1 GROUP BY topic',[s.id]);validateConfig(req.body,Object.fromEntries(counts.map(r=>[r.topic,r.n])));demand(typeof req.body.available==='boolean','Availability is required.');await c.query('UPDATE subjects SET duration_minutes=$1,question_count=$2,topic_counts=$3,available=$4,revision=revision+1 WHERE id=$5',[req.body.durationMinutes,req.body.questionCount,JSON.stringify(req.body.topicCounts),req.body.available,s.id]);});res.json({ok:true});});
+const upload=multer({storage:multer.memoryStorage(),limits:{fileSize:5*1024*1024,files:1,fields:2},fileFilter:(_req,file,cb)=>cb(null,file.originalname.toLowerCase().endsWith('.xlsx'))});
+app.post('/api/admin/subjects/:id/import-preview',upload.single('file'),async(req,res)=>{
+ demand(req.file,'Select an .xlsx file up to 5 MB.');const {rows:[s]}=await pool.query('SELECT * FROM subjects WHERE id=$1',[req.params.id]);demand(s,'Subject not found.',404);
+ const parsed=await parseWorkbook(req.file.buffer);const id=randomUUID();await pool.query("INSERT INTO import_previews(id,subject_id,user_id,subject_revision,questions,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '20 minutes')",[id,s.id,res.locals.account.id,s.revision,JSON.stringify(parsed)]);
+ res.json({id,subject:s.name,count:parsed.length,existingCount:(await pool.query('SELECT count(*)::integer n FROM questions WHERE subject_id=$1',[s.id])).rows[0].n,topics:countTopics(parsed),sample:parsed.slice(0,3).map(publicQuestion)});
+});
+function countTopics(qs:Question[]){const out:Record<string,number>=Object.create(null);for(const q of qs)out[q.topic]=(out[q.topic]||0)+1;return out;}
+app.post('/api/admin/imports/:id/confirm',async(req,res)=>{await transaction(async c=>{
+ const {rows:[p]}=await c.query('SELECT * FROM import_previews WHERE id=$1 AND user_id=$2 AND expires_at>now() FOR UPDATE',[req.params.id,res.locals.account.id]);demand(p,'Preview expired or already imported. Upload the file again.',409);
+ const {rows:[s]}=await c.query('SELECT * FROM subjects WHERE id=$1 FOR UPDATE',[p.subject_id]);demand(s.revision===p.subject_revision,'The subject changed. Upload again to review the latest bank.',409);
+ const {rows:[count]}=await c.query('SELECT count(*)::integer n FROM questions WHERE subject_id=$1',[s.id]);demand(count.n===0||req.body.replace===true,'Confirm replacing the existing question bank.');
+ await c.query('DELETE FROM questions WHERE subject_id=$1',[s.id]);for(const q of p.questions as Question[])await c.query('INSERT INTO questions(id,subject_id,source_id,topic,text,options,correct_option,explanation) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[q.id,s.id,q.sourceId,q.topic,q.text,JSON.stringify(q.options),q.correctOptionId,q.explanation]);
+ await c.query('UPDATE subjects SET available=false,topic_counts=$1,revision=revision+1 WHERE id=$2',[JSON.stringify({}),s.id]);await c.query('DELETE FROM import_previews WHERE id=$1',[p.id]);
+});res.json({ok:true});});
+app.get('/api/admin/attempts',async(_req,res)=>{await expireAll();const {rows}=await pool.query('SELECT t.id,t.user_id,t.subject_id,t.subject_name,t.status,t.started_at,t.expires_at,t.submitted_at,t.result,a.name,a.phone FROM attempts t JOIN accounts a ON a.id=t.user_id ORDER BY t.started_at DESC LIMIT 1000');res.json(rows);});
+app.post('/api/subjects/:id/start',async(req,res)=>{
+ demand(res.locals.account.role==='student','Use a student account to take assessments.',403);
+ const result=await transaction(async c=>{
+  await c.query('SELECT pg_advisory_xact_lock(hashtext($1))',[`${res.locals.account.id}:${req.params.id}`]);
+  const {rows:previous}=await c.query('SELECT * FROM attempts WHERE user_id=$1 AND subject_id=$2 ORDER BY started_at DESC FOR UPDATE',[res.locals.account.id,req.params.id]);
+  for(const a of previous)await finalizeIfExpired(c,a);
+  const active=previous.find(a=>a.status==='in_progress');if(active)return active;
+  const {rows:[s]}=await c.query('SELECT * FROM subjects WHERE id=$1 FOR SHARE',[req.params.id]);demand(s?.available,'This subject is not available.',404);
+  const {rows:[allow]}=await c.query('SELECT additional FROM attempt_allowances WHERE user_id=$1 AND subject_id=$2',[res.locals.account.id,s.id]);demand(previous.length<1+(allow?.additional||0),'You have completed your allowed attempts. Contact your administrator for a retake.',409);
+  const {rows:bank}=await c.query('SELECT id,source_id AS "sourceId",topic,text,options,correct_option AS "correctOptionId",explanation FROM questions WHERE subject_id=$1',[s.id]);
+  const config={durationMinutes:s.duration_minutes,questionCount:s.question_count,topicCounts:s.topic_counts};const qs=selectQuestions(bank,config);
+  const {rows:[a]}=await c.query("INSERT INTO attempts(id,user_id,subject_id,subject_name,questions,config,started_at,expires_at) VALUES($1,$2,$3,$4,$5,$6,clock_timestamp(),clock_timestamp()+($7 * interval '1 minute')) RETURNING *",[randomUUID(),res.locals.account.id,s.id,s.name,JSON.stringify(qs),JSON.stringify(config),s.duration_minutes]);return a;
+ });res.json(serializeAttempt(result,false));
+});
+async function finalize(c:PoolClient,a:any,expired:boolean){if(a.status!=='in_progress')return a;const result=grade(a.questions,a.answers);const {rows:[updated]}=await c.query("WITH t AS MATERIALIZED (SELECT clock_timestamp() AS now) UPDATE attempts SET status=CASE WHEN $1 OR expires_at<=t.now THEN 'expired' ELSE 'submitted' END,submitted_at=CASE WHEN $1 OR expires_at<=t.now THEN expires_at ELSE t.now END,finalized_at=t.now,result=$2 FROM t WHERE id=$3 RETURNING attempts.*",[expired,JSON.stringify(result),a.id]);Object.assign(a,updated);return a;}
+async function finalizeIfExpired(c:PoolClient,a:any){if(a.status==='in_progress'){
+ const {rows:[clock]}=await c.query('SELECT clock_timestamp() AS now');if(deadlineExpired(a.expires_at,clock.now))await finalize(c,a,true);
+}return a;}
+async function expireAll(){await transaction(async c=>{const {rows}=await c.query("SELECT * FROM attempts WHERE status='in_progress' AND expires_at<=clock_timestamp() FOR UPDATE SKIP LOCKED");for(const a of rows)await finalize(c,a,true);});}
+function serializeAttempt(a:any,admin:boolean){return {id:a.id,userId:a.user_id,subjectId:a.subject_id,subject:a.subject_name,status:a.status,startedAt:a.started_at,expiresAt:a.expires_at,submittedAt:a.submitted_at,finalizedAt:a.finalized_at,serverNow:new Date().toISOString(),questions:admin?a.questions:a.status==='in_progress'?a.questions.map(publicQuestion):[],answers:a.status==='in_progress'||admin?a.answers:{},reviewFlags:a.review_flags,result:a.result,config:a.config};}
+app.get('/api/attempts/:id',async(req,res)=>{const admin=res.locals.account.role==='admin';const a=await transaction(async c=>{const {rows:[a]}=await c.query('SELECT * FROM attempts WHERE id=$1 FOR UPDATE',[req.params.id]);demand(a&&(admin||a.user_id===res.locals.account.id),'Assessment not found.',404);return finalizeIfExpired(c,a);});res.json(serializeAttempt(a,admin));});
+app.put('/api/attempts/:id/answer',async(req,res)=>{
+ const outcome=await transaction(async c=>{
+  const {rows:[a]}=await c.query('SELECT * FROM attempts WHERE id=$1 AND user_id=$2 FOR UPDATE',[req.params.id,res.locals.account.id]);demand(a,'Assessment not found.',404);await finalizeIfExpired(c,a);
+  if(a.status!=='in_progress')return {locked:true,attempt:serializeAttempt(a,false)};
+  const q=a.questions.find((q:Question)=>q.id===req.body.questionId);demand(q,'Question not found.');demand(req.body.optionId===null||q.options.some((o:any)=>o.id===req.body.optionId),'Choose a valid option.');
+  const answers={...a.answers};if(req.body.optionId===null)delete answers[q.id];else answers[q.id]=req.body.optionId;
+  const flags=new Set<string>(a.review_flags);if(typeof req.body.review==='boolean'){if(req.body.review)flags.add(q.id);else flags.delete(q.id);}
+  const saved=await c.query("UPDATE attempts SET answers=$1,review_flags=$2 WHERE id=$3 AND expires_at>clock_timestamp() AND status='in_progress'",[JSON.stringify(answers),JSON.stringify([...flags]),a.id]);
+  if(!saved.rowCount){await finalize(c,a,true);return {locked:true,attempt:serializeAttempt(a,false)};}return {saved:true};
+ });res.status('locked'in outcome?409:200).json(outcome);
+});
+app.post('/api/attempts/:id/submit',async(req,res)=>{const a=await transaction(async c=>{const {rows:[a]}=await c.query('SELECT * FROM attempts WHERE id=$1 AND user_id=$2 FOR UPDATE',[req.params.id,res.locals.account.id]);demand(a,'Assessment not found.',404);await finalizeIfExpired(c,a);return finalize(c,a,false);});res.json(serializeAttempt(a,false));});
+app.use('/api',(_req,res)=>res.status(404).json({error:'API endpoint not found.'}));
+app.use(express.static(path.resolve('dist/web'),{maxAge:'1h',setHeaders:(res,file)=>{if(file.endsWith('.html'))res.setHeader('Cache-Control','no-cache');}}));
+app.get('/{*path}',(_req,res)=>res.set('Cache-Control','no-cache').sendFile(path.resolve('dist/web/index.html')));
+app.use((error:any,_req:express.Request,res:express.Response,_next:express.NextFunction)=>{
+ const status=error instanceof AppError?error.status:error.code==='23505'?409:error.code==='22P02'||error instanceof SyntaxError?400:error instanceof multer.MulterError?400:500;
+ if(status===500)console.error('Request failed',error.message);
+ res.status(status).json({error:status===500?'Something went wrong. Please try again.':error.code==='23505'?'This name or phone number already exists.':status===400&&error.code==='22P02'?'Invalid record ID.':error.message});
+});
+const dummyHash=await hashPassword(secret());
+await transaction(async c=>{await c.query("SELECT pg_advisory_xact_lock(hashtext('quiznest-bootstrap'))");const {rows:[exists]}=await c.query("SELECT id FROM accounts WHERE role='admin' LIMIT 1");if(!exists){await c.query("INSERT INTO accounts(id,name,phone,password_hash,role,must_change_password) VALUES($1,$2,$3,$4,'admin',false)",[randomUUID(),process.env.ADMIN_NAME||'Administrator',normalizePhone(process.env.ADMIN_PHONE),await hashPassword(process.env.ADMIN_PASSWORD!)]);for(const [name,description] of [['Docker','Containers, image builds, networking, and Compose.'],['AWS','Core cloud services, IAM, and container workloads.'],['Playwright','Reliable browser tests, from locators to assertions.']])await c.query('INSERT INTO subjects(id,name,description) VALUES($1,$2,$3) ON CONFLICT(name) DO NOTHING',[randomUUID(),name,description]);}});
+const server=app.listen(Number(process.env.PORT||3000),'0.0.0.0',()=>console.log('QuizNest ready on port',process.env.PORT||3000));
+let sweepRunning=false;const sweep=setInterval(async()=>{if(sweepRunning)return;sweepRunning=true;try{await expireAll();await pool.query('DELETE FROM sessions WHERE expires_at<now()');await pool.query('DELETE FROM import_previews WHERE expires_at<now()');}catch(e){console.error('Expiry sweep failed',String(e));}finally{sweepRunning=false;}},5000);sweep.unref();
+process.on('SIGTERM',()=>{clearInterval(sweep);server.close(()=>{void pool.end();});});

@@ -1,0 +1,30 @@
+name: QuizNest checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate local environment
+        shell: pwsh
+        run: ./scripts/setup.ps1
+      - name: Build containers and stamp release
+        shell: pwsh
+        run: ./scripts/build.ps1 -BuildNumber (1000 + ${{ github.run_number }})
+      - name: Unit, integration, and browser tests
+        shell: pwsh
+        run: ./scripts/test.ps1 -Integration -Browser
+      - name: Retain browser evidence
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-evidence
+          path: |
+            playwright-report/
+            test-results/
+      - name: Stop test stack
+        if: always()
+        run: docker compose --env-file .env -f compose.quiznest.yaml -p quiznest-qa down

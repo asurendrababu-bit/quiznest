@@ -1,0 +1,4 @@
+import {test} from 'node:test';import assert from 'node:assert/strict';
+import {hashPassword,verifyPassword,sessionHash} from '../src/server/security.js';
+test('passwords use salted hashes and wrong passwords fail',async()=>{const a=await hashPassword('My secure passphrase!');const b=await hashPassword('My secure passphrase!');assert.notEqual(a,b);assert.equal(await verifyPassword('My secure passphrase!',a),true);assert.equal(await verifyPassword('wrong password',a),false);assert.equal(await verifyPassword(null,a),false);await assert.rejects(hashPassword('short'));});
+test('session identifiers are keyed hashes and depend on the server secret',()=>{process.env.SESSION_SECRET='test-secret-one-that-is-long-enough';const a=sessionHash('opaque');process.env.SESSION_SECRET='test-secret-two-that-is-long-enough';assert.notEqual(a,sessionHash('opaque'));assert.equal(a.length,64);});
