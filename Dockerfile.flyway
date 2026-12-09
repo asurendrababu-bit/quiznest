@@ -1,0 +1,9 @@
+FROM flyway/flyway:10
+
+# The image contains only versioned migrations; connection details are runtime secrets.
+COPY db/migrations/ /flyway/sql/
+ENV FLYWAY_LOCATIONS=filesystem:/flyway/sql \
+    FLYWAY_DEFAULT_SCHEMA=quiznest \
+    FLYWAY_CLEAN_DISABLED=true \
+    FLYWAY_VALIDATE_ON_MIGRATE=true
+CMD ["migrate"]

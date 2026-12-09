@@ -70,6 +70,8 @@ Run integration/browser tests only against the local QuizNest stack or a dedicat
 
 ## Configuration and production
 
+See [Azure deployment setup](docs/AZURE_DEPLOYMENT.md) for the Flyway image, GitHub OIDC configuration, production settings, and automatic build → migrate → deploy workflow.
+
 `.env.example` documents local configuration; real secrets stay in `.env` or the production secret store. Application variables include `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_SSL_MODE`, optional `DB_CA_CERT` (PEM), `APP_ORIGIN`, `SESSION_SECRET`, `SESSION_COOKIE_SECURE`, and optional `SESSION_TTL_HOURS`, `TRUST_PROXY`, `DB_POOL_MAX`, and `PORT`.
 
 Production reuses a dedicated `quiznest` database on the existing PostgreSQL server. Do not run the local database service in Azure. A database administrator provisions separate roles and the `quiznest` schema once, using `db/init.sh` as the local example. Flyway owns all application schema migrations. Run the Flyway image against the production database as a gated release job, with `FLYWAY_DEFAULT_SCHEMA=quiznest` and the `appUser` placeholder set to the application role, before deploying the app image to Azure Container Apps.

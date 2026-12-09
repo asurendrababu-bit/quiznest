@@ -8,6 +8,14 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+      - name: Validate GitHub Actions workflows
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.11 -color
+      - name: Test deployment migration gate without Azure
+        run: docker run --rm -v "$PWD:/app" -w /app node:22-bookworm-slim bash tests/deployment.test.sh
+      - name: Build and check migration image
+        run: |
+          docker build -f Dockerfile.flyway -t quiznest-migrate:check .
+          docker run --rm quiznest-migrate:check -v
       - name: Generate local environment
         shell: pwsh
         run: ./scripts/setup.ps1

@@ -1,0 +1,103 @@
+name: Deploy QuizNest to Azure
+
+on:
+  workflow_run:
+    workflows: [QuizNest checks]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+# Opt in with a repository variable after configuring the production environment.
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: quiznest-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: >-
+      vars.AZURE_DEPLOY_ENABLED == 'true' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: production
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      DEPLOY_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+      ACR_NAME: ${{ vars.ACR_NAME }}
+      CONTAINER_APP_NAME: ${{ vars.CONTAINER_APP_NAME }}
+      MIGRATION_JOB_NAME: ${{ vars.MIGRATION_JOB_NAME }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.DEPLOY_SHA }}
+          persist-credentials: false
+
+      - name: Require tested current main commit and deployment configuration
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          [[ "$DEPLOY_SHA" == "$latest" ]] || { echo 'This commit is no longer current main.'; exit 1; }
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$DEPLOY_SHA&event=push&status=completed" --jq '[.workflow_runs[] | select(.head_branch == "main" and .conclusion == "success")] | length')
+          (( passed > 0 )) || { echo 'Successful push CI checks are required for this commit.'; exit 1; }
+          for key in AZURE_RESOURCE_GROUP ACR_NAME CONTAINER_APP_NAME MIGRATION_JOB_NAME; do
+            [[ -n "${!key}" ]] || { echo "Missing production variable: $key"; exit 1; }
+          done
+
+      - name: Authenticate to Azure using GitHub OIDC
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Stamp release and build both images
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Unique across workflows and retries; the UI and API share immutable metadata.
+          build_number=$((1000 + GITHUB_RUN_ID * 100 + GITHUB_RUN_ATTEMPT))
+          docker run --rm -v "$PWD:/app" -w /app node:22-bookworm-slim node scripts/version.mjs "$build_number"
+          version=$(jq -r .version .build/api.json)
+          registry=$(az acr show --name "$ACR_NAME" --query loginServer -o tsv)
+          {
+            echo "RELEASE_VERSION=$version"
+            echo "APP_IMAGE=$registry/quiznest-app:$version"
+            echo "MIGRATION_IMAGE=$registry/quiznest-migrate:$version"
+          } >> "$GITHUB_ENV"
+          docker build --target runtime -t "$registry/quiznest-app:$version" .
+          docker build -f Dockerfile.flyway -t "$registry/quiznest-migrate:$version" .
+          az acr login --name "$ACR_NAME"
+          docker push "$registry/quiznest-app:$version"
+          docker push "$registry/quiznest-migrate:$version"
+
+      - name: Run Flyway, deploy, and verify the release
+        shell: bash
+        run: bash scripts/deploy-azure.sh
+
+      - name: Release summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo '## QuizNest Azure release'
+            echo "Commit: $DEPLOY_SHA"
+            echo "Version: ${RELEASE_VERSION:-not built}"
+            echo "App image: ${APP_IMAGE:-not built}"
+            echo "Migration image: ${MIGRATION_IMAGE:-not built}"
+            echo 'See the deployment step for migration execution and revision details.'
+          } >> "$GITHUB_STEP_SUMMARY"
