@@ -13,7 +13,7 @@ test('API workflow: roles, import, quotas, snapshot, expiry, grading, and retake
  const preview=await call(`/admin/subjects/${subject.id}/prepared-preview`,'POST',{bank:'docker'});assert.equal(preview.data.count,50);
  assert.equal((await call(`/admin/imports/${preview.data.id}/confirm`,'POST',{})).status,200);
  assert.equal((await call(`/admin/imports/${preview.data.id}/confirm`,'POST',{})).status,409);
- const conf={durationMinutes:1,questionCount:2,topicCounts:{Fundamentals:2},available:true};assert.equal((await call(`/admin/subjects/${subject.id}/config`,'PUT',conf)).status,200);
+ const conf={durationMinutes:5,questionCount:2,topicCounts:{Fundamentals:2},available:true};assert.equal((await call(`/admin/subjects/${subject.id}/config`,'PUT',conf)).status,200);
  assert.equal((await call(`/admin/subjects/${subject.id}/config`,'PUT',{...conf,topicCounts:{Fundamentals:9}})).status,400);
  const phone=`+1999${String(Date.now()).slice(-10)}`;const password='Integration-Temporary-123!';const u=await call('/admin/students','POST',{name:'Integration Learner',phone,password});assert.equal(u.status,201);
  const studentLogin=await call('/login','POST',{phone,password});csrf=studentLogin.data.csrf;
@@ -27,17 +27,26 @@ test('API workflow: roles, import, quotas, snapshot, expiry, grading, and retake
  assert.equal((await call(`/attempts/${a.id}/answer`,'PUT',{questionId:a.questions[0].id,optionId:'E'})).status,400);
  assert.equal((await call(`/attempts/${a.id}/answer`,'PUT',{questionId:a.questions[0].id,optionId:'A'})).status,200);
  const saved=await call(`/attempts/${a.id}`);assert.equal(saved.data.answers[a.questions[0].id],'A');
+ const event={id:crypto.randomUUID(),kind:'fullscreen_exit',observedAt:new Date().toISOString(),hidden:false,fullscreen:false,offscreenMs:1};
+ assert.equal((await call(`/attempts/${a.id}/monitoring`,'POST',{events:[event]})).status,200);
+ assert.equal((await call(`/attempts/${a.id}/monitoring`,'POST',{events:[event]})).status,200);
+ const telemetry=await call(`/attempts/${a.id}/monitoring`);assert.equal(telemetry.data.offscreenMs,1);assert.deepEqual(telemetry.data.events,[]);
+ assert.equal((await call(`/attempts/${a.id}`)).data.status,'in_progress');
+ assert.equal((await call(`/attempts/${a.id}/monitoring`,'POST',{events:[{...event,id:'invalid'}]})).status,400);
  const submission=await call(`/attempts/${a.id}/submit`,'POST',{});assert.equal(submission.data.status,'submitted');assert.equal(submission.data.result.unanswered,1);assert.equal(submission.data.questions.length,0);
  assert.deepEqual((await call(`/attempts/${a.id}/submit`,'POST',{})).data.result,submission.data.result);
  assert.equal((await call(`/attempts/${a.id}/answer`,'PUT',{questionId:a.questions[0].id,optionId:'B'})).status,409);
  assert.equal((await call(`/subjects/${subject.id}/start`,'POST',{})).status,409);
+ assert.equal((await call(`/attempts/${a.id}/monitoring`,'POST',{events:[event]})).status,200);
+ assert.equal((await call(`/attempts/${a.id}/monitoring`)).data.offscreenMs,1);
  const studentCookie=cookie,studentCsrf=csrf;cookie=adminCookie;csrf=adminCsrf;
  const otherPhone=`+1777${String(Date.now()).slice(-10)}`;await call('/admin/students','POST',{name:'Other Integration Learner',phone:otherPhone,password});
- const otherLogin=await call('/login','POST',{phone:otherPhone,password});csrf=otherLogin.data.csrf;await call('/password','POST',{currentPassword:password,password:'Other-Learner-New-123!'});assert.equal((await call(`/attempts/${a.id}`)).status,404);cookie=adminCookie;csrf=adminCsrf;
+ const otherLogin=await call('/login','POST',{phone:otherPhone,password});csrf=otherLogin.data.csrf;await call('/password','POST',{currentPassword:password,password:'Other-Learner-New-123!'});assert.equal((await call(`/attempts/${a.id}`)).status,404);assert.equal((await call(`/attempts/${a.id}/monitoring`)).status,404);assert.equal((await call(`/attempts/${a.id}/monitoring`,'POST',{events:[event]})).status,404);cookie=adminCookie;csrf=adminCsrf;
  const replacement=await call(`/admin/subjects/${subject.id}/prepared-preview`,'POST',{bank:'aws'});assert.equal((await call(`/admin/imports/${replacement.data.id}/confirm`,'POST',{replace:true})).status,200);
  const snapshot=await call(`/attempts/${a.id}`);assert.deepEqual(snapshot.data.questions.map((q:any)=>q.id),a.questions.map((q:any)=>q.id));
  assert.equal((await call(`/admin/subjects/${subject.id}/config`,'PUT',{durationMinutes:1,questionCount:2,topicCounts:{EC2:2},available:true})).status,200);
  const review=await call(`/attempts/${a.id}`);assert.ok(review.data.questions[0].correctOptionId);
+ const log=await call(`/attempts/${a.id}/monitoring`);assert.equal(log.data.events.length,1);assert.equal(log.data.events[0].kind,'fullscreen_exit');assert.ok(log.data.events[0].received_at);
  assert.equal((await call('/admin/retakes','POST',{studentId:u.data.id,subjectId:subject.id})).status,200);
  cookie=studentCookie;csrf=studentCsrf;const next=await call(`/subjects/${subject.id}/start`,'POST',{});assert.equal(next.status,200);assert.notEqual(next.data.id,a.id);
  // A real one-minute attempt verifies expiry without an application clock override.

@@ -9,6 +9,7 @@ import {pool,transaction} from './db.js';
 import {AppError,demand,normalizePhone,selectQuestions,validateConfig,publicQuestion,grade,deadlineExpired,type Question} from './domain.js';
 import {hashPassword,verifyPassword,sessionHash,secret} from './security.js';
 import {parseWorkbook} from './importer.js';
+import {validateMonitorEvents} from './monitoring.js';
 import type {PoolClient} from 'pg';
 for(const key of ['SESSION_SECRET','DB_PASSWORD','ADMIN_PHONE','ADMIN_PASSWORD'])if(!process.env[key])throw Error(`Missing environment variable: ${key}`);
 if(process.env.SESSION_SECRET!.length<32)throw Error('SESSION_SECRET must be at least 32 characters.');
@@ -111,7 +112,23 @@ async function finalizeIfExpired(c:PoolClient,a:any){if(a.status==='in_progress'
  const {rows:[clock]}=await c.query('SELECT clock_timestamp() AS now');if(deadlineExpired(a.expires_at,clock.now))await finalize(c,a,true);
 }return a;}
 async function expireAll(){await transaction(async c=>{const {rows}=await c.query("SELECT * FROM attempts WHERE status='in_progress' AND expires_at<=clock_timestamp() FOR UPDATE SKIP LOCKED");for(const a of rows)await finalize(c,a,true);});}
-function serializeAttempt(a:any,admin:boolean){return {id:a.id,userId:a.user_id,subjectId:a.subject_id,subject:a.subject_name,status:a.status,startedAt:a.started_at,expiresAt:a.expires_at,submittedAt:a.submitted_at,finalizedAt:a.finalized_at,serverNow:new Date().toISOString(),questions:admin?a.questions:a.status==='in_progress'?a.questions.map(publicQuestion):[],answers:a.status==='in_progress'||admin?a.answers:{},reviewFlags:a.review_flags,result:a.result,config:a.config};}
+function serializeAttempt(a:any,admin:boolean){return {id:a.id,userId:a.user_id,subjectId:a.subject_id,subject:a.subject_name,status:a.status,startedAt:a.started_at,expiresAt:a.expires_at,submittedAt:a.submitted_at,finalizedAt:a.finalized_at,serverNow:new Date().toISOString(),monitoring:{offscreenMs:Number(a.offscreen_ms||0),lastSeen:a.monitoring_last_seen},questions:admin?a.questions:a.status==='in_progress'?a.questions.map(publicQuestion):[],answers:a.status==='in_progress'||admin?a.answers:{},reviewFlags:a.review_flags,result:a.result,config:a.config};}
+app.get('/api/attempts/:id/monitoring',async(req,res)=>{
+ const {rows:[a]}=await pool.query('SELECT user_id,offscreen_ms,monitoring_last_seen FROM attempts WHERE id=$1',[req.params.id]);
+ demand(a&&(res.locals.account.role==='admin'||a.user_id===res.locals.account.id),'Assessment not found.',404);
+ const {rows:events}=await pool.query('SELECT id,kind,observed_at,received_at,hidden,fullscreen,offscreen_ms FROM attempt_monitor_events WHERE attempt_id=$1 ORDER BY observed_at,received_at',[req.params.id]);
+ res.json({offscreenMs:Number(a.offscreen_ms),lastSeen:a.monitoring_last_seen,events:res.locals.account.role==='admin'?events:[]});
+});
+app.post('/api/attempts/:id/monitoring',async(req,res)=>{
+ const result=await transaction(async c=>{
+  const {rows:[a]}=await c.query('SELECT * FROM attempts WHERE id=$1 AND user_id=$2 FOR UPDATE',[req.params.id,res.locals.account.id]);demand(a,'Assessment not found.',404);
+  const now=Date.now(),start=new Date(a.started_at).getTime(),end=Math.min(now,new Date(a.submitted_at||a.expires_at).getTime());
+  const events=validateMonitorEvents(req.body.events,start,end);let added=0;
+  for(const e of events){const inserted=await c.query('INSERT INTO attempt_monitor_events(attempt_id,id,kind,observed_at,hidden,fullscreen,offscreen_ms) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING',[a.id,e.id,e.kind,e.observedAt,e.hidden,e.fullscreen,e.offscreenMs]);if(inserted.rowCount)added+=e.offscreenMs;}
+  const {rows:[updated]}=await c.query('UPDATE attempts SET offscreen_ms=LEAST(offscreen_ms+$1,$2),monitoring_last_seen=clock_timestamp() WHERE id=$3 RETURNING *',[added,Math.max(0,end-start),a.id]);
+  return {offscreenMs:Number(updated.offscreen_ms),lastSeen:updated.monitoring_last_seen};
+ });res.json(result);
+});
 app.get('/api/attempts/:id',async(req,res)=>{const admin=res.locals.account.role==='admin';const a=await transaction(async c=>{const {rows:[a]}=await c.query('SELECT * FROM attempts WHERE id=$1 FOR UPDATE',[req.params.id]);demand(a&&(admin||a.user_id===res.locals.account.id),'Assessment not found.',404);return finalizeIfExpired(c,a);});res.json(serializeAttempt(a,admin));});
 app.put('/api/attempts/:id/answer',async(req,res)=>{
  const outcome=await transaction(async c=>{

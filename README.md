@@ -24,7 +24,7 @@ docker compose --env-file .env -f compose.quiznest.yaml logs -f app
 docker compose --env-file .env -f compose.quiznest.yaml down
 ```
 
-Normal shutdown preserves the `quiznest_pgdata` volume. Do not remove volumes unless intentionally resetting all local accounts and assessments. PostgreSQL is private to the Compose network and uses separate bootstrap, migration, and application roles.
+Normal shutdown preserves the `quiznest_pgdata` volume. Do not remove volumes unless intentionally resetting all local accounts and assessments. PostgreSQL uses separate bootstrap, migration, and application roles. Local database clients can connect through `127.0.0.1:25432`; set `POSTGRES_HOST_PORT` to change that port. The application still connects through the private Compose network.
 
 ## First assessment
 
@@ -36,7 +36,9 @@ Normal shutdown preserves the `quiznest_pgdata` volume. Do not remove volumes un
 6. Share those credentials securely. The learner changes their password at first sign-in, selects a subject, and starts the assessment.
 7. Review results under **Assessments**. **Allow retake** grants one additional attempt while preserving previous results.
 
-Tests have no pause. The deadline continues through refreshes, sign-out, browser closure, and connection loss. Only answers successfully saved before the server deadline count. The app indicates pending/failed saves and offers retry. Correct answers and explanations remain restricted to administrators. Learners see scores and topic summaries after finalization.
+Tests have no pause. The deadline continues through refreshes, sign-out, browser closure, and connection loss. Only answers successfully saved before the server deadline count. The app indicates pending/failed saves, offers retry, and retries every 15 seconds or on reconnection. Correct answers and explanations remain restricted to administrators. Learners see scores and topic summaries after finalization.
+
+Fullscreen is requested when a learner starts. Exiting fullscreen shows a warning, and hidden-tab time is displayed to the learner. Monitoring saves every 15 seconds and on transitions, with queued retries and duplicate-safe server persistence. Administrators can view recorded off-screen time, fullscreen exits, and UTC event logs in assessment details. These signals never automatically fail a test. Missing reports and sampling gaps over 30 seconds are excluded from off-screen time because browser closure or suspension cannot be measured reliably. The browser cannot lock a learner's own laptop.
 
 ## Excel import
 
