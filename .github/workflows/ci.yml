@@ -11,9 +11,13 @@ jobs:
       - name: Generate local environment
         shell: pwsh
         run: ./scripts/setup.ps1
+      - name: Validate Compose configuration
+        run: docker compose --env-file .env -f compose.quiznest.yaml config --quiet
       - name: Build containers and stamp release
         shell: pwsh
         run: ./scripts/build.ps1 -BuildNumber (1000 + ${{ github.run_number }})
+      - name: Occupy the normal database port to verify QA isolation
+        run: docker compose --env-file .env -f compose.quiznest.yaml up -d --wait db
       - name: Unit, integration, and browser tests
         shell: pwsh
         run: ./scripts/test.ps1 -Integration -Browser
@@ -27,4 +31,6 @@ jobs:
             test-results/
       - name: Stop test stack
         if: always()
-        run: docker compose --env-file .env -f compose.quiznest.yaml -p quiznest-qa down
+        run: |
+          docker compose --env-file .env -f compose.quiznest.yaml -p quiznest-qa down
+          docker compose --env-file .env -f compose.quiznest.yaml down

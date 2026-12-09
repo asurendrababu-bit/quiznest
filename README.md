@@ -53,7 +53,7 @@ Imports are previewed before commit and committed atomically. Replacing an exist
 
 ## Tests (inside containers)
 
-For an isolated QA stack with its own database volume and synthetic records, run `./scripts/test.ps1 -Integration -Browser`. It uses project name `quiznest-qa` and port 8091, leaving the normal `quiznest` database untouched. The commands below target the current local stack instead; never point them at production.
+For an isolated QA stack with its own database volume and synthetic records, run `./scripts/test.ps1 -Integration -Browser`. It uses project name `quiznest-qa`, app port 8091, and a dynamically allocated loopback PostgreSQL port, leaving the normal `quiznest` database untouched and avoiding its database-port binding. The commands below target the current local stack instead; never point them at production.
 
 ```powershell
 # Unit tests: quotas, randomization, grading, timing, phone normalization, Excel parsing.
