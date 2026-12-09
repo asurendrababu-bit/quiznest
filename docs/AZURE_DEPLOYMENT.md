@@ -83,7 +83,11 @@ Finally set the **repository variable** `AZURE_DEPLOY_ENABLED=true`. This opt-in
 5. Update the app image with a unique revision suffix. Preserve runtime environment variables and secrets.
 6. Wait for revision health, then check the public `/health`, `/info`, `/ui-info`, and `/` endpoints. Metadata must match the published release.
 
-Production releases are serialized and are not automatically canceled while migrating. Build numbers use `1000 + GitHub run ID × 100 + run attempt`, giving each run/retry a distinct number without relying on disposable local counters. Do not rebuild/reuse a release tag for different contents. Re-running an older workflow is not a rollback mechanism: the current-main check rejects older commits.
+Production releases are serialized and are not automatically canceled while migrating. Published releases use a sequential build number starting at **1001**, for example `1.0.0-1005`, then `1.0.0-1006`. Before building, the workflow reads tags from both `quiznest-app` and `quiznest-migrate` in ACR and increments the highest regular build number. UI metadata, API metadata, both image tags, and OCI version labels share that release version. The commit SHA is stored separately in the OCI revision label and release summary.
+
+The sequence survives fresh runners, re-runs, and semantic-version changes. If only one image was published before a failure, its number is still counted, so the retry does not overwrite it. A failure before either image is published can reuse its unpublished number. Registry query failures stop the build rather than resetting the counter. Keep the newest sequential release tag when cleaning old images; the registry tags are the persistent counter. Historical run-ID-derived tags (ten or more digits in the build number) and commit-SHA tags remain available for rollback but are excluded from the corrected sequence. If no sequential tags exist yet, the first corrected release is `1.0.0-1001`.
+
+Do not rebuild/reuse a published release tag for different contents. Re-running an older workflow is not a rollback mechanism: the current-main check rejects older commits. CI validation builds use their own workflow run number, and local builds use their persisted `.local/build-number`; neither advances the production sequence until images are published through this workflow.
 
 The smoke checks require the app's HTTPS ingress to be reachable from the GitHub runner. If app ingress or ACR is private, use a suitably networked runner and adjust `runs-on` before enabling deployment.
 

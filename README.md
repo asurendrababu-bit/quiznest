@@ -14,7 +14,7 @@ This generates an untracked `.env` with random local credentials, allocates a bu
 
 If port 8090 is occupied, set both `APP_PORT` and `APP_ORIGIN` in `.env` to a free local port and its matching URL, then start again. The current review instance uses **http://localhost:8092** because another application already owns port 8090.
 
-Each new build through `scripts/build.ps1` allocates `1.0.0-1001`, `1.0.0-1002`, and so on, stored in `.local/build-number`. The semantic version comes from `package.json`. UI and API receive the same immutable UTC build timestamp. Restarting an existing image retains its metadata. CI can pass a monotonically increasing number: `./scripts/build.ps1 -BuildNumber 1050`. Preserve the counter or supply a CI build number when moving to a different build machine. Do not run `docker compose build` directly for a new release: it deliberately reuses previously allocated metadata.
+Each new build through `scripts/build.ps1` allocates `1.0.0-1001`, `1.0.0-1002`, and so on, stored in `.local/build-number`. The semantic version comes from `package.json`. UI and API receive the same immutable UTC build timestamp. The app image is tagged with that exact version as well as the Compose alias `quiznest-app:local`. Restarting an existing image retains its metadata. CI can pass a monotonically increasing number: `./scripts/build.ps1 -BuildNumber 1050`. Preserve the counter or supply a CI build number when moving to a different build machine. Production independently increments published ACR release tags; see [Azure release numbering](docs/AZURE_DEPLOYMENT.md#release-flow). Do not run `docker compose build` directly for a new release: it deliberately reuses previously allocated metadata.
 
 Standard operations:
 
