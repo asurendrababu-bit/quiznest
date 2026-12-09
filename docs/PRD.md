@@ -64,6 +64,8 @@ Learners must not access another learner's attempts or administrator functions. 
 
 **Open:** Administrator login identifier, initial administrator provisioning, learner password-change policy, and supported phone-number country conventions.
 
+**Decided after the MVP (product owner):** a country code is optional; phone numbers are matched on digits only and must be unique by digits. Passwords need 4–128 characters. Administrators can assign specific tests to specific learners through Q banks: hand-picked questions from any subjects, a time limit, an optional random per-attempt count, and an assignment list. See the README. Later decision: Q banks are the only tests. Subjects only hold questions; duration, question count, topic quotas, availability, and the audience (all learners or an assignment list) belong to the Q bank. Existing subject settings and attempts were migrated to equivalent Q banks. Sections below that describe subject-level configuration are superseded by this note.
+
 ### FR-02: Subjects and topics
 
 **Required:** Administrators can create subjects and organize questions by topic. Every question belongs to one subject and one topic. Learners can choose an available subject to start a test.
@@ -93,7 +95,9 @@ Topic names in the workbook become topics under the selected subject. Match an e
 
 Show an import summary with the subject, questions added, and topics matched or created. Parsing and validation occur on the backend; answer keys are never included in public learner assets. Limit uploaded file size and accepted file types. Raw workbook retention is not required for the MVP.
 
-Manual question editing, arbitrary spreadsheet formats, and additional CSV/JSON import formats are not confirmed Phase 1 requirements. The initial workbook format above should remain the import contract unless the team requests otherwise.
+Arbitrary spreadsheet formats and additional CSV/JSON import formats are not confirmed Phase 1 requirements. The initial workbook format above should remain the import contract unless the team requests otherwise.
+
+Added after the initial MVP at the product owner's request: administrators can add, edit, and delete individual questions, and download a subject's bank as an `.xlsx` in the import format. Manual changes follow the same validation as imports, never alter existing attempt snapshots, and are refused if they would leave a topic below its configured quota. See the README for details.
 
 ### FR-04: Test configuration
 

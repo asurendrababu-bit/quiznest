@@ -1,27 +1,9 @@
 import {randomInt} from 'node:crypto';
 export type Option={id:string;text:string};
 export type Question={id:string;sourceId?:string;topic:string;text:string;options:Option[];correctOptionId:string;explanation:string};
-export type Config={durationMinutes:number;questionCount:number;topicCounts:Record<string,number>};
 export class AppError extends Error {constructor(message:string,public status=400){super(message);}}
 export function demand(ok:unknown,message:string,status=400):asserts ok{if(!ok)throw new AppError(message,status);}
-export function validateConfig(config:Config,available:Record<string,number>){
- demand(Number.isInteger(config.durationMinutes)&&config.durationMinutes>=1&&config.durationMinutes<=240,'Duration must be 1–240 whole minutes.');
- demand(Number.isInteger(config.questionCount)&&config.questionCount>=1&&config.questionCount<=500,'Choose 1–500 questions.');
- demand(config.topicCounts&&typeof config.topicCounts==='object'&&!Array.isArray(config.topicCounts),'Topic counts are required.');
- let total=0;
- for(const [topic,count] of Object.entries(config.topicCounts)){
-  demand(Object.hasOwn(available,topic),`Unknown topic: ${topic}`);
-  demand(Number.isInteger(count)&&count>=0,`Use a nonnegative whole count for ${topic}.`);
-  demand(count<=available[topic],`Not enough questions in ${topic}: ${available[topic]} available.`);total+=count;
- }
- demand(total===config.questionCount,`Topic counts total ${total}; expected ${config.questionCount}.`);
-}
 export function shuffle<T>(items:T[]):T[]{const out=[...items];for(let i=out.length-1;i>0;i--){const j=randomInt(i+1);[out[i],out[j]]=[out[j],out[i]];}return out;}
-export function selectQuestions(bank:Question[],config:Config){
- const available:Record<string,number>=Object.create(null);for(const q of bank)available[q.topic]=(available[q.topic]||0)+1;
- validateConfig(config,available);
- return shuffle(Object.entries(config.topicCounts).flatMap(([topic,count])=>shuffle(bank.filter(q=>q.topic===topic)).slice(0,count)));
-}
 export function publicQuestion(q:Question){return {id:q.id,topic:q.topic,text:q.text,options:q.options};}
 export function grade(questions:Question[],answers:Record<string,string>){
  let correct=0,incorrect=0,unanswered=0;const topics:Record<string,{correct:number;total:number}>=Object.create(null);
@@ -31,4 +13,85 @@ export function grade(questions:Question[],answers:Record<string,string>){
  return {correct,incorrect,unanswered,total:questions.length,percentage:Math.round(correct/questions.length*10000)/100,topics};
 }
 export function deadlineExpired(expiresAt:string|Date,now=new Date()){return now.getTime()>=new Date(expiresAt).getTime();}
-export function normalizePhone(value:unknown){const phone=String(value??'').replace(/[\s().-]/g,'');demand(/^\+[1-9]\d{7,14}$/.test(phone),'Enter a phone number with country code, for example +15551234567.');return phone;}
+/** Phone numbers are sign-in identifiers. A country code is optional; spaces, dashes, dots and brackets are ignored. */
+export function normalizePhone(value:unknown){const phone=String(value??'').trim().replace(/[\s().-]/g,'');demand(/^\+?\d{6,15}$/.test(phone),'Enter a phone number of 6–15 digits. A country code is optional.');return phone;}
+/** Accounts are matched on digits alone, so "+91 77995 97377" and "917799597377" are the same number. */
+export function phoneDigits(phone:string){return phone.replace(/\D/g,'');}
+export const PASSWORD_MIN=4,PASSWORD_MAX=128;
+// Manual question editing. Rules mirror the Excel importer so both paths accept the same questions.
+export const MAX_QUESTIONS_PER_SUBJECT=5000;
+export type QuestionFields={sourceId:string;topic:string;text:string;options:Option[];correctOptionId:string;explanation:string};
+const field=(v:unknown)=>typeof v==='string'?v.trim():typeof v==='number'&&Number.isFinite(v)?String(v):'';
+export function normalizeQuestion(input:unknown):QuestionFields{
+ const body=(input&&typeof input==='object'?input:{}) as Record<string,unknown>;
+ const sourceId=field(body.sourceId),topic=field(body.topic),text=field(body.text),explanation=field(body.explanation);
+ demand(sourceId.length<=100,'Question ID is limited to 100 characters.');
+ demand(topic,'Enter a topic.');demand(topic.length<=200,'Topic is limited to 200 characters.');
+ demand(text,'Enter the question text.');
+ demand(Array.isArray(body.options)&&body.options.length===4,'Provide exactly four answer options.');
+ const options='ABCD'.split('').map((id,i)=>({id,text:field((body.options as unknown[])[i])}));
+ demand(options.every(o=>o.text),'Every answer option needs text.');
+ demand(new Set(options.map(o=>o.text)).size===4,'Answer options must be distinct.');
+ const correctOptionId=field(body.correctOptionId);demand(/^[ABCD]$/.test(correctOptionId),'Choose the correct answer: A, B, C, or D.');
+ demand(explanation,'Add an explanation for the correct answer.');
+ demand([text,explanation,...options.map(o=>o.text)].every(x=>x.length<=30000),'Each text field is limited to 30,000 characters.');
+ return {sourceId,topic,text,options,correctOptionId,explanation};
+}
+/** Next numeric Question ID after the highest numeric one, skipping any already used. */
+export function nextSourceId(existing:string[]){const used=new Set(existing);let n=existing.reduce((max,id)=>/^\d{1,15}$/.test(id)?Math.max(max,Number(id)):max,0)+1;while(used.has(String(n)))n++;return String(n);}
+export function compareSourceIds(a:string,b:string){return a.localeCompare(b,'en',{numeric:true});}
+// Q banks are the assessments: questions from any subjects, the rules for an attempt, and who may take it.
+export const MAX_QBANK_QUESTIONS=5000,MAX_QBANK_LEARNERS=5000;
+const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function idList(value:unknown,label:string,max:number){demand(Array.isArray(value)&&value.every(v=>typeof v==='string'&&UUID.test(v)),`Choose ${label} from the list.`);const ids=[...new Set(value.map(v=>v.toLowerCase()))];demand(ids.length<=max,`A Q bank can include at most ${max.toLocaleString('en')} ${label}.`);return ids;}
+/** Topic quotas are keyed by subject and topic, since two subjects can share a topic name. */
+export const topicKey=(subjectId:string,topic:string)=>`${subjectId}:${topic}`;
+const TOPIC_KEY=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[\s\S]{1,200}$/;
+export type QbankFields={name:string;description:string;durationMinutes:number;questionCount:number|null;topicCounts:Record<string,number>;available:boolean;everyone:boolean;questionIds:string[];userIds:string[]};
+export function normalizeQbank(input:unknown):QbankFields{
+ const body=(input&&typeof input==='object'?input:{}) as Record<string,unknown>;
+ const name=field(body.name),description=field(body.description);
+ demand(name.length>=2&&name.length<=100,'Q bank name must be 2–100 characters.');
+ demand(description.length<=500,'Description is limited to 500 characters.');
+ const durationMinutes=body.durationMinutes;demand(Number.isInteger(durationMinutes)&&(durationMinutes as number)>=1&&(durationMinutes as number)<=240,'Time limit must be 1–240 whole minutes.');
+ const questionCount=body.questionCount===null||body.questionCount===undefined||body.questionCount===''?null:body.questionCount;
+ demand(questionCount===null||Number.isInteger(questionCount)&&(questionCount as number)>=1&&(questionCount as number)<=500,'Questions per attempt must be 1–500, or blank to use every selected question.');
+ demand(typeof body.available==='boolean','Choose whether the Q bank is open to learners.');
+ demand(body.everyone===undefined||typeof body.everyone==='boolean','Choose whether every learner can take the Q bank.');
+ const rawCounts=body.topicCounts??{};demand(rawCounts&&typeof rawCounts==='object'&&!Array.isArray(rawCounts),'Questions per topic must list topics and counts.');
+ const topicCounts:Record<string,number>={};let total=0;
+ for(const [key,count] of Object.entries(rawCounts)){
+  demand(TOPIC_KEY.test(key),'Choose topics from the selected questions.');
+  demand(Number.isInteger(count)&&(count as number)>=0&&(count as number)<=500,'Use a whole number of questions for each topic.');
+  if((count as number)>0){topicCounts[key]=count as number;total+=count as number;}
+ }
+ if(Object.keys(topicCounts).length){
+  demand(questionCount!==null,'Set "Questions per attempt" before choosing questions per topic.');
+  demand(total===questionCount,`Questions per topic add up to ${total}, but "Questions per attempt" is ${questionCount}.`);
+ }
+ const questionIds=idList(body.questionIds,'questions',MAX_QBANK_QUESTIONS),userIds=idList(body.userIds,'learners',MAX_QBANK_LEARNERS);
+ demand(questionIds.length>0,'Select at least one question.');
+ demand(questionCount===null||(questionCount as number)<=questionIds.length,`Questions per attempt (${questionCount}) is more than the ${questionIds.length} selected.`);
+ return {name,description,durationMinutes:durationMinutes as number,questionCount:questionCount as number|null,topicCounts,available:body.available,everyone:body.everyone===true,questionIds,userIds};
+}
+/** Checks topic quotas against the selected questions, counted per topic key. */
+export function checkTopicCounts(topicCounts:Record<string,number>,available:Record<string,number>,label:(key:string)=>string){
+ for(const [key,count] of Object.entries(topicCounts)){const left=available[key]||0;demand(count<=left,`"${label(key)}" has ${left} selected question${left===1?'':'s'}, fewer than the ${count} you asked for.`);}
+}
+/** How many questions an attempt gets: the topic quotas or the overall count, capped by the questions still in the pool.
+ * Questions deleted from their subject since the Q bank was saved leave the pool, so a quota can shrink. */
+export function qbankAttemptLength(available:Record<string,number>,questionCount:number|null,topicCounts:Record<string,number>){
+ const quotas=Object.entries(topicCounts);if(quotas.length)return quotas.reduce((n,[key,count])=>n+Math.min(count,available[key]||0),0);
+ const pool=Object.values(available).reduce((n,v)=>n+v,0);return Math.min(questionCount??pool,pool);
+}
+type PoolQuestion=Question&{subjectId:string;subjectName:string};
+/** Picks a learner's questions from a Q bank: each topic's quota, or a random subset of the whole pool, in random order.
+ * Topics are prefixed with their subject when the pool spans subjects, keeping the topic breakdown unambiguous. */
+export function selectQbankQuestions(pool:PoolQuestion[],questionCount:number|null,topicCounts:Record<string,number>={}):Question[]{
+ demand(pool.length>0,'This Q bank has no questions yet. Contact your administrator.',409);
+ const quotas=Object.entries(topicCounts);
+ const chosen=quotas.length?quotas.flatMap(([key,count])=>shuffle(pool.filter(q=>topicKey(q.subjectId,q.topic)===key)).slice(0,count)):shuffle(pool).slice(0,Math.min(questionCount??pool.length,pool.length));
+ demand(chosen.length>0,'This Q bank has no questions for its topics yet. Contact your administrator.',409);
+ const mixed=new Set(pool.map(q=>q.subjectId)).size>1;
+ return shuffle(chosen).map(({subjectId,subjectName,...q})=>mixed?{...q,topic:`${subjectName} · ${q.topic}`}:q);
+}
