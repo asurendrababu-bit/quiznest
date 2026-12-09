@@ -52,7 +52,9 @@ jobs:
           [[ "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]
           latest=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
           [[ "$DEPLOY_SHA" == "$latest" ]] || { echo 'This commit is no longer current main.'; exit 1; }
-          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$DEPLOY_SHA&event=push&status=completed" --jq '[.workflow_runs[] | select(.head_branch == "main" and .conclusion == "success")] | length')
+          # Match the exact tested SHA and successful conclusion locally. GitHub's
+          # status=completed API filter can omit successful runs.
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$DEPLOY_SHA&event=push" | jq --arg sha "$DEPLOY_SHA" '[.workflow_runs[] | select(.head_sha == $sha and .head_branch == "main" and .status == "completed" and .conclusion == "success")] | length')
           (( passed > 0 )) || { echo 'Successful push CI checks are required for this commit.'; exit 1; }
           for key in AZURE_RESOURCE_GROUP ACR_NAME CONTAINER_APP_NAME MIGRATION_JOB_NAME; do
             [[ -n "${!key}" ]] || { echo "Missing production variable: $key"; exit 1; }
