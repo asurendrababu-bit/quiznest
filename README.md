@@ -28,13 +28,17 @@ Normal shutdown preserves the `quiznest_pgdata` volume. Do not remove volumes un
 
 ## First assessment
 
-1. Sign in as the administrator. Docker, AWS, and Playwright begin as draft subjects.
+Subjects hold questions; **Q banks** are the tests learners take. A Q bank picks questions from one or more subjects and holds every assessment setting: time limit, questions per attempt, questions per topic, whether it is open, and who may take it.
+
+1. Sign in as the administrator. Docker, AWS, and Playwright begin as empty subjects.
 2. Open **Subjects & questions** and select a subject.
-3. Preview its prepared bank or upload an `.xlsx` file, then confirm the import.
-4. Set the duration and question count. Use suggested quotas for the three supplied subjects, or enter your own topic counts. Make the subject available and save.
-5. Open **Students** and add a learner with a full international phone number and a temporary password of at least 10 characters.
-6. Share those credentials securely. The learner changes their password at first sign-in, selects a subject, and starts the assessment.
-7. Review results under **Assessments**. **Allow retake** grants one additional attempt while preserving previous results.
+3. Preview its prepared bank or upload an `.xlsx` file, then confirm the import. You can also add questions one at a time in the **Questions** panel, with or without an import.
+4. Open **Students** and add a learner with their phone number (a country code is optional) and a temporary password of at least 4 characters.
+5. Back on the subject, click **Create a Q bank from …** (or use **Q banks → + Create Q bank**). Set the time limit and questions per attempt, optionally how many come from each topic, and choose **All learners** or tick specific learners. Save.
+6. Share the learner's credentials securely. The learner changes their password at first sign-in, sees the Q banks open to them under **Your assessments**, and starts one.
+7. Review results under **Assessments**. **Allow retake** on the Students page grants one additional attempt at a Q bank while preserving previous results.
+
+Phone numbers are sign-in identifiers. Spaces, dashes, dots and brackets are ignored, and sign-in compares digits only, so `+91 98765 43210` and `919876543210` are the same account, while `9876543210` (no country code) is a different one. Enter each learner's number the way they will type it. Passwords are 4–128 characters; short passwords are easier to guess, so sign-in is rate limited per app replica.
 
 Tests have no pause. The deadline continues through refreshes, sign-out, browser closure, and connection loss. Only answers successfully saved before the server deadline count. The app indicates pending/failed saves, offers retry, and retries every 15 seconds or on reconnection. Correct answers and explanations remain restricted to administrators. Learners see scores and topic summaries after finalization.
 
@@ -49,7 +53,27 @@ Workbooks use the following sheets and column names. Headers may appear in the f
 
 The key is joined by Question ID, scoped to the selected subject. Correct answer is A, B, C, or D. Questions may contain multiline code. Other sheets, including Selected Test, are ignored. Files must be `.xlsx`, at most 5 MB, with 1–5,000 questions. Formula cells are rejected. Required rows cannot be partial or have duplicate IDs/options.
 
-Imports are previewed before commit and committed atomically. Replacing an existing bank requires an explicit checkbox. It resets test quotas and unpublishes the subject so the administrator can review the new configuration. Existing attempts use snapshots and remain unchanged. Preview tokens expire after 20 minutes; concurrent subject changes require a fresh preview.
+Imports are previewed before commit and committed atomically. Replacing an existing bank requires an explicit checkbox. Replaced questions leave the Q banks that used them (the preview warns first); add the new questions to those Q banks afterward. Existing attempts use snapshots and remain unchanged. Preview tokens expire after 20 minutes; concurrent subject changes require a fresh preview.
+
+## Q banks: the tests learners take
+
+Open **Q banks** after your subjects have questions. **+ Create Q bank** opens an editor with three parts; **Create a Q bank from …** on a subject opens the same editor with that subject's questions already selected.
+
+- **Assessment settings:** name, optional description, time limit, and **Questions per attempt**. Leave it blank to give every selected question, or set a number to give each learner a different random set. Tick **Set how many questions come from each topic** to fix the count per topic instead (the per-attempt total then follows those counts); **Spread in proportion** suggests counts from each topic's share of the selected questions. **Open to learners** controls visibility without losing any other setting.
+- **Assign learners:** tick **All learners, including ones added later** to open it to everyone, or tick the learners who should take it. Learners see it under **Your assessments** on their home page.
+- **Questions:** filter by subject, topic, or text, then tick questions or use **Select all shown**. Questions can come from several subjects; topics are then labelled with their subject, in the topic counts and in results.
+
+Q banks reference the subject questions, so fixes made in a subject apply to new attempts. Deleting a question, or replacing a subject's bank by import, removes it from its Q banks (the import preview warns first). If fewer questions remain than the Q bank asks for, overall or in a topic, learners get what remains and the Q bank card says so; edit the Q bank to choose more. Started attempts keep their own snapshot. Each learner has one attempt per Q bank; **Allow retake** on the Students page grants another. A Q bank that learners have taken cannot be deleted, so its results stay available; close it instead. Learners keep their full history, including attempts at Q banks that have since closed.
+
+Upgrading from a version where subjects had their own assessment settings: each subject that was available, had saved topic quotas, or had attempts becomes a Q bank with the same name, time limit, length, and topic quotas over all of its questions. Subjects that were available become **All learners** Q banks. Their attempts and granted retakes move with them.
+
+## Editing questions manually
+
+The **Questions** panel under **Subjects & questions** lists the selected subject's bank with search and a topic filter. Administrators can add, edit, or delete one question at a time. Manual questions follow the import rules: a topic, question text, four distinct options, a correct answer of A–D, and an explanation. The Question ID is optional when adding; the next free number is assigned. IDs must be unique within the subject.
+
+A deleted question leaves the Q banks that used it; a question moved to another topic counts toward that topic's quota in Q banks. Each change invalidates pending import previews. Past and in-progress assessments keep their own question snapshots, so edits only affect assessments started afterward.
+
+**Download Excel** exports the current bank in the import layout (Question Bank and Instructor Key). Use it to keep an editable copy or to move a bank between subjects. Uploading it again with **Replace** restores exactly those questions. The download includes answer keys, so treat it like any other instructor copy.
 
 ## Tests (inside containers)
 
