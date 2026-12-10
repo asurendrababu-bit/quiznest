@@ -71,8 +71,19 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Unique across workflows and retries; the UI and API share immutable metadata.
-          build_number=$((1000 + GITHUB_RUN_ID * 100 + GITHUB_RUN_ATTEMPT))
+          # The registry persists the published release sequence across fresh runners,
+          # retries, and semantic-version changes. This workflow is serialized above.
+          mkdir -p .local
+          az acr repository list --name "$ACR_NAME" --output json > .local/acr-repositories.json
+          jq -e 'type == "array" and all(.[]; type == "string")' .local/acr-repositories.json >/dev/null
+          for repository in quiznest-app quiznest-migrate; do
+            if jq -e --arg repository "$repository" 'index($repository) != null' .local/acr-repositories.json >/dev/null; then
+              az acr repository show-tags --name "$ACR_NAME" --repository "$repository" --output json > ".local/$repository-tags.json"
+            else
+              echo '[]' > ".local/$repository-tags.json"
+            fi
+          done
+          build_number=$(docker run --rm -v "$PWD:/app" -w /app node:22-bookworm-slim node scripts/next-release-build.mjs .local/quiznest-app-tags.json .local/quiznest-migrate-tags.json)
           docker run --rm -v "$PWD:/app" -w /app node:22-bookworm-slim node scripts/version.mjs "$build_number"
           version=$(jq -r .version .build/api.json)
           registry=$(az acr show --name "$ACR_NAME" --query loginServer -o tsv)
@@ -81,8 +92,8 @@ jobs:
             echo "APP_IMAGE=$registry/quiznest-app:$version"
             echo "MIGRATION_IMAGE=$registry/quiznest-migrate:$version"
           } >> "$GITHUB_ENV"
-          docker build --target runtime -t "$registry/quiznest-app:$version" .
-          docker build -f Dockerfile.flyway -t "$registry/quiznest-migrate:$version" .
+          docker build --target runtime --label "org.opencontainers.image.version=$version" --label "org.opencontainers.image.revision=$DEPLOY_SHA" -t "$registry/quiznest-app:$version" .
+          docker build -f Dockerfile.flyway --label "org.opencontainers.image.version=$version" --label "org.opencontainers.image.revision=$DEPLOY_SHA" -t "$registry/quiznest-migrate:$version" .
           az acr login --name "$ACR_NAME"
           docker push "$registry/quiznest-app:$version"
           docker push "$registry/quiznest-migrate:$version"

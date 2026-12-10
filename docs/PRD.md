@@ -450,6 +450,8 @@ Both UI and API must expose build information. The UI displays its full version 
 
 Version format is `<major>.<minor>.<patch>-<buildnumber>`, initially `1.0.0-1001`. The first build number is 1001 and subsequent builds increment automatically. Allocate metadata once per build/release and give UI and API the same release number and timestamp, with distinct component names. Container restarts must not change version or buildAt. Persist the local counter outside disposable build containers; CI must supply a monotonically increasing build number if releases are built on multiple machines. Never infer the build timestamp from request time or process startup.
 
+Published production versions increment the highest sequential build number stored in either application or migration image tags in ACR. For example, publishing `1.0.0-1005` makes the next release `1.0.0-1006`. UI/API metadata, application/migration tags, and OCI version labels share that number; the commit SHA is recorded separately for traceability. Historical run-ID-derived numbers and commit tags are excluded from this sequence. Keep the latest sequential release tag as persistent counter state, and stop allocation if registry reads fail. Local builds also tag the app image with their generated version while retaining the Compose `:local` alias.
+
 ## 18. Fullscreen monitoring and frequent persistence
 
 On learners' own laptops, request browser fullscreen when they explicitly start an assessment. If fullscreen is declined, unavailable, or exited, show a warning and an Enter fullscreen action. The timer keeps running. Monitoring must never automatically fail, disqualify, or submit an assessment; only the existing deadline causes automatic submission.
