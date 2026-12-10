@@ -32,9 +32,9 @@ Subjects hold questions; **Q banks** are the tests learners take. A Q bank picks
 
 1. Sign in as the administrator. Docker, AWS, and Playwright begin as empty subjects.
 2. Open **Subjects & questions** and select a subject.
-3. Preview its prepared bank or upload an `.xlsx` file, then confirm the import. You can also add questions one at a time in the **Questions** panel, with or without an import.
+3. A subject has three tabs: **Questions**, **Import** and **Topics**. A new subject opens on **Import**. Drag an `.xlsx` file onto it or click **Choose Excel file** (**Download template** gives the layout). A subject named like a built-in bank, such as Docker, also offers **Use the built-in Docker questions**; other subjects list the sample banks under **No file? Try a built-in sample bank**. Review the preview, then confirm the import; the page then shows the **Questions** tab. You can also add questions one at a time there, with or without an import.
 4. Open **Students** and add a learner with their phone number (a country code is optional) and a temporary password of at least 4 characters, or upload an Excel list of learners (see [Uploading learners](#uploading-learners)).
-5. Back on the subject, click **Create a Q bank from …** (or use **Q banks → + Create Q bank**). Set the time limit and questions per attempt, optionally how many come from each topic, and choose **All learners** or tick specific learners. Save.
+5. Back on the subject, click **Create a Q bank from …** beside the subject picker (or use **Q banks → + Create Q bank**). Set the time limit and questions per attempt, optionally how many come from each topic, and choose **All learners** or tick specific learners. Save.
 6. Share the learner's credentials securely. The learner changes their password at first sign-in, sees the Q banks open to them under **Your assessments**, and starts one.
 7. Review results under **Assessments**. **Allow retake** on the Students page grants one additional attempt at a Q bank while preserving previous results.
 
@@ -42,11 +42,11 @@ Phone numbers are sign-in identifiers. Spaces, dashes, dots and brackets are ign
 
 Tests have no pause. The deadline continues through refreshes, sign-out, browser closure, and connection loss. Only answers successfully saved before the server deadline count. The app indicates pending/failed saves, offers retry, and retries every 15 seconds or on reconnection. Correct answers and explanations remain restricted to administrators. Learners see scores and topic summaries after finalization.
 
-Fullscreen is requested when a learner starts. In a Q bank that is not proctored, exiting fullscreen shows a warning, and hidden-tab time is displayed to the learner. Monitoring saves every 15 seconds (10 when proctored) and on transitions, with queued retries and duplicate-safe server persistence. Administrators can view recorded off-screen time, fullscreen exits, and UTC event logs in assessment details. In a Q bank that is not proctored, these signals never automatically fail or lock anything; see [Proctoring](#proctoring) for the Q banks that are. Missing reports and sampling gaps over 30 seconds are excluded from off-screen time because browser closure or suspension cannot be measured reliably. The browser cannot lock a learner's own laptop.
+Fullscreen is requested when a learner starts. In a Q bank that is not proctored, exiting fullscreen shows a warning, and off-screen time is displayed to the learner. Off-screen time counts time in another tab, and time focused on another window or app for more than 2 seconds (switching apps often leaves fullscreen and the tab untouched: a fullscreen browser stays fullscreen and visible behind the other app on Linux and Windows). Monitoring saves every 15 seconds (10 when proctored) and on transitions, with queued retries and duplicate-safe server persistence. Administrators see them on the **Monitoring** tab of an assessment's details: off-screen time, window or app switches, tab switches and fullscreen exits, then a UTC event log with the routine 10–15 second checkpoints hidden unless **Show checkpoints** is ticked. The tab label shows how many events are flagged. In a Q bank that is not proctored, these signals never automatically fail or lock anything; see [Proctoring](#proctoring) for the Q banks that are. Missing reports and sampling gaps over 30 seconds are excluded from off-screen time because browser closure or suspension cannot be measured reliably. The browser cannot lock a learner's own laptop.
 
 ## Excel import
 
-Workbooks use the following sheets and column names. Headers may appear in the first 30 rows; columns may be reordered. The supplied workbooks require no reformatting.
+Workbooks use the following sheets and column names. Headers may appear in the first 30 rows; columns may be reordered. The supplied workbooks require no reformatting. **Download template** on the subject's **Import** tab gives an empty workbook with both sheets; the tab also lists the columns each sheet needs.
 
 - **Question Bank:** Question ID, Topic, Question, Option A, Option B, Option C, Option D.
 - **Instructor Key:** Question ID, Correct answer, Explanation.
@@ -63,10 +63,10 @@ The upload is previewed first. Each row is marked **New**, **Already added** (an
 
 ## Q banks: the tests learners take
 
-Open **Q banks** after your subjects have questions. **+ Create Q bank** opens an editor with three parts; **Create a Q bank from …** on a subject opens the same editor with that subject's questions already selected.
+Open **Q banks** after your subjects have questions. **+ Create Q bank** opens an editor with four tabs, which can be filled in any order before saving. Each tab shows its state (learners assigned, proctoring on or off, questions selected); if saving finds a problem on another tab, that tab opens. **Create a Q bank from …** on a subject opens the same editor with that subject's questions already selected.
 
 - **Assessment settings:** name, optional description, time limit, and **Questions per attempt**. Leave it blank to give every selected question, or set a number to give each learner a different random set. Tick **Set how many questions come from each topic** to fix the count per topic instead (the per-attempt total then follows those counts); **Spread in proportion** suggests counts from each topic's share of the selected questions. **Open to learners** controls visibility without losing any other setting.
-- **Assign learners:** tick **All learners, including ones added later** to open it to everyone, or tick the learners who should take it. Learners see it under **Your assessments** on their home page.
+- **Learners:** tick **All learners, including ones added later** to open it to everyone, or tick the learners who should take it. Learners see it under **Your assessments** on their home page.
 - **Proctoring:** on by default. Set how many warnings learners get before their account locks (0–5, default 0), and whether answer options are shuffled. See [Proctoring](#proctoring).
 - **Questions:** filter by subject, topic, or text, then tick questions or use **Select all shown**. Questions can come from several subjects; topics are then labelled with their subject, in the topic counts and in results.
 
@@ -76,7 +76,7 @@ Upgrading from a version where subjects had their own assessment settings: each 
 
 ## Editing questions manually
 
-The **Questions** panel under **Subjects & questions** lists the selected subject's bank with search and a topic filter. Administrators can add, edit, or delete one question at a time. Manual questions follow the import rules: a topic, question text, four distinct options, a correct answer of A–D, and an explanation. The Question ID is optional when adding; the next free number is assigned. IDs must be unique within the subject.
+The **Questions** tab under **Subjects & questions** lists the selected subject's bank with search and a topic filter. Administrators can add, edit, or delete one question at a time. Manual questions follow the import rules: a topic, question text, four distinct options, a correct answer of A–D, and an explanation. The Question ID is optional when adding; the next free number is assigned. IDs must be unique within the subject.
 
 A deleted question leaves the Q banks that used it; a question moved to another topic counts toward that topic's quota in Q banks. Each change invalidates pending import previews. Past and in-progress assessments keep their own question snapshots, so edits only affect assessments started afterward.
 
@@ -106,7 +106,7 @@ Administrators manage this in two places:
 - **Live proctoring** lists every assessment in progress with what its tab last reported (connected, tab visible, fullscreen) and its rule breaks, plus every locked account with its reason. It refreshes every 5 seconds.
 - **Students** shows **Locked** and the reason. **Unlock** shows the reason and earlier locks and takes an optional note. **Lock** locks a learner by hand, with a reason the learner sees.
 
-Each assessment's details list every rule break, when it happened, and whether it warned, locked, or was only recorded.
+The **Monitoring** tab of each assessment's details lists every rule break, when it happened, and whether it warned, locked, or was only recorded.
 
 This is deterrence, not proof. A browser cannot see other tabs' contents, other devices, or a phone on the desk. A learner with developer tools can stop the page from reporting. Treat a lock as a reason to talk to the learner. Unlock when it was an accident: a notification, a battery warning, or a laptop lid closed by mistake all hide the page.
 
