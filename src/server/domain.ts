@@ -15,6 +15,19 @@ export function grade(questions:Question[],answers:Record<string,string>){
 export function deadlineExpired(expiresAt:string|Date,now=new Date()){return now.getTime()>=new Date(expiresAt).getTime();}
 /** Phone numbers are sign-in identifiers. A country code is optional; spaces, dashes, dots and brackets are ignored. */
 export function normalizePhone(value:unknown){const phone=String(value??'').trim().replace(/[\s().-]/g,'');demand(/^\+?\d{6,15}$/.test(phone),'Enter a phone number of 6–15 digits. A country code is optional.');return phone;}
+/** A learner as an administrator enters or uploads them. Only the name and phone are required. */
+export type LearnerFields={name:string;phone:string;employeeId:string|null;designation:string;email:string};
+const EMAIL=/^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export function normalizeLearner(input:unknown):LearnerFields{
+ const body=(input&&typeof input==='object'?input:{}) as Record<string,unknown>;
+ const text=(v:unknown)=>v==null?'':String(v).trim().replace(/\s+/g,' ');
+ const name=text(body.name);demand(name.length>=2&&name.length<=100,'Enter a name of 2–100 characters.');
+ const phone=normalizePhone(body.phone);
+ const employeeId=text(body.employeeId);demand(employeeId.length<=50,'Employee ID must be at most 50 characters.');
+ const designation=text(body.designation);demand(designation.length<=100,'Designation must be at most 100 characters.');
+ const email=text(body.email);demand(!email||email.length<=200&&EMAIL.test(email),'Enter a valid email address, or leave it empty.');
+ return {name,phone,employeeId:employeeId||null,designation,email};
+}
 /** Accounts are matched on digits alone, so "+91 77995 97377" and "917799597377" are the same number. */
 export function phoneDigits(phone:string){return phone.replace(/\D/g,'');}
 export const PASSWORD_MIN=4,PASSWORD_MAX=128;
@@ -47,7 +60,7 @@ function idList(value:unknown,label:string,max:number){demand(Array.isArray(valu
 /** Topic quotas are keyed by subject and topic, since two subjects can share a topic name. */
 export const topicKey=(subjectId:string,topic:string)=>`${subjectId}:${topic}`;
 const TOPIC_KEY=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[\s\S]{1,200}$/;
-export type QbankFields={name:string;description:string;durationMinutes:number;questionCount:number|null;topicCounts:Record<string,number>;available:boolean;everyone:boolean;questionIds:string[];userIds:string[];proctored:boolean;warningsAllowed:number;shuffleOptions:boolean};
+export type QbankFields={name:string;description:string;durationMinutes:number;questionCount:number|null;topicCounts:Record<string,number>;available:boolean;everyone:boolean;questionIds:string[];userIds:string[];proctored:boolean;warningsAllowed:number;shuffleOptions:boolean;proctorRules:ProctorRule[]};
 export function normalizeQbank(input:unknown):QbankFields{
  const body=(input&&typeof input==='object'?input:{}) as Record<string,unknown>;
  const name=field(body.name),description=field(body.description);
@@ -75,7 +88,9 @@ export function normalizeQbank(input:unknown):QbankFields{
  demand(body.proctored===undefined||typeof body.proctored==='boolean','Choose whether the Q bank is proctored.');
  demand(body.shuffleOptions===undefined||typeof body.shuffleOptions==='boolean','Choose whether answer options are shuffled.');
  const warningsAllowed=body.warningsAllowed??0;demand(Number.isInteger(warningsAllowed)&&(warningsAllowed as number)>=0&&(warningsAllowed as number)<=MAX_WARNINGS,`Warnings before locking must be 0–${MAX_WARNINGS}.`);
- return {name,description,durationMinutes:durationMinutes as number,questionCount:questionCount as number|null,topicCounts,available:body.available,everyone:body.everyone===true,questionIds,userIds,proctored:body.proctored!==false,warningsAllowed:warningsAllowed as number,shuffleOptions:body.shuffleOptions!==false};
+ const proctored=body.proctored!==false,proctorRules=normalizeProctorRules(body.proctorRules);
+ demand(!proctored||proctorRules.length>0,'Choose at least one proctoring rule, or untick Proctored.');
+ return {name,description,durationMinutes:durationMinutes as number,questionCount:questionCount as number|null,topicCounts,available:body.available,everyone:body.everyone===true,questionIds,userIds,proctored,warningsAllowed:warningsAllowed as number,shuffleOptions:body.shuffleOptions!==false,proctorRules};
 }
 /** Checks topic quotas against the selected questions, counted per topic key. */
 export function checkTopicCounts(topicCounts:Record<string,number>,available:Record<string,number>,label:(key:string)=>string){
@@ -101,7 +116,18 @@ export function selectQbankQuestions(pool:PoolQuestion[],questionCount:number|nu
 
 // Proctoring. A proctored attempt saves these rules in its config when it starts, so later Q bank edits never change it.
 export const MAX_WARNINGS=5;
-export type Proctoring={proctored:boolean;warningsAllowed:number;shuffleOptions:boolean};
+/** The rules a proctored Q bank turns on one by one. The first seven are rule breaks (a warning, then a lock) and match
+ * violationRules. block_copy and watermark only deter. Q banks start with every rule on. */
+export const PROCTOR_RULES=['tab_hidden','focus_lost','fullscreen_exit','split_screen','second_screen','second_tab','left_page','block_copy','watermark'] as const;
+export type ProctorRule=typeof PROCTOR_RULES[number];
+/** The rules in their canonical order. Leaving them out means every rule. */
+export function normalizeProctorRules(value:unknown):ProctorRule[]{
+ if(value===undefined)return [...PROCTOR_RULES];
+ demand(Array.isArray(value)&&value.every(r=>typeof r==='string'&&(PROCTOR_RULES as readonly string[]).includes(r)),`Proctoring rules must be some of: ${PROCTOR_RULES.join(', ')}.`);
+ return PROCTOR_RULES.filter(r=>(value as string[]).includes(r));
+}
+/** Attempts started before rules could be chosen saved no list, and keep every rule. */
+export type Proctoring={proctored:boolean;warningsAllowed:number;shuffleOptions:boolean;rules:ProctorRule[]};
 /** Another tab may take over an attempt once its holder has not been heard from for this long (a crash, or a refresh whose release was lost). */
 export const CLAIM_STALE_MS=30_000;
 /** Coming back to an attempt after closing it for longer than this is a rule break. A quick refresh stays well under it. */

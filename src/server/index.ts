@@ -6,10 +6,10 @@ import {randomUUID} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {pool,transaction} from './db.js';
-import {AppError,demand,normalizePhone,publicQuestion,grade,deadlineExpired,phoneDigits,normalizeQbank,selectQbankQuestions,checkTopicCounts,qbankAttemptLength,topicKey,normalizeQuestion,nextSourceId,compareSourceIds,MAX_QUESTIONS_PER_SUBJECT,type Question,type QbankFields,CLAIM_STALE_MS,LEAVE_LIMIT_MS,INCIDENT_MS,violationRules,violationForEvent,violationOutcome,lockReason,minutesAway,shuffleAnswerOptions,normalizeReason,type Proctoring,type ViolationKind} from './domain.js';
+import {AppError,demand,normalizePhone,publicQuestion,grade,deadlineExpired,phoneDigits,normalizeQbank,selectQbankQuestions,checkTopicCounts,qbankAttemptLength,topicKey,normalizeQuestion,nextSourceId,compareSourceIds,MAX_QUESTIONS_PER_SUBJECT,type Question,type QbankFields,CLAIM_STALE_MS,LEAVE_LIMIT_MS,INCIDENT_MS,violationRules,violationForEvent,violationOutcome,lockReason,minutesAway,shuffleAnswerOptions,normalizeReason,normalizeLearner,PROCTOR_RULES,type Proctoring,type ViolationKind} from './domain.js';
 import {hashPassword,verifyPassword,sessionHash,secret} from './security.js';
-import {parseWorkbook} from './importer.js';
-import {writeWorkbook,exportDisposition} from './exporter.js';
+import {parseWorkbook,parseLearnerWorkbook} from './importer.js';
+import {writeWorkbook,writeLearnerTemplate,exportDisposition} from './exporter.js';
 import {validateMonitorEvents} from './monitoring.js';
 import type {PoolClient} from 'pg';
 for(const key of ['SESSION_SECRET','DB_PASSWORD','ADMIN_PHONE','ADMIN_PASSWORD'])if(!process.env[key])throw Error(`Missing environment variable: ${key}`);
@@ -56,7 +56,7 @@ app.get('/api/me',async(_req,res)=>{const account=res.locals.account;res.json({u
 type Queryable=Pick<PoolClient,'query'>;
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function clientIdOf(req:express.Request){const v=req.headers['x-client-id'];return typeof v==='string'&&UUID.test(v)?v:null;}
-const proctoringOf=(a:any):Proctoring|null=>a.config?.proctoring?.proctored?a.config.proctoring:null;
+const proctoringOf=(a:any):Proctoring|null=>a.config?.proctoring?.proctored?{...a.config.proctoring,rules:a.config.proctoring.rules??[...PROCTOR_RULES]}:null;
 async function openLock(q:Queryable,userId:string){
  const {rows:[l]}=await q.query(`SELECT l.id,l.reason,l.locked_at AS "lockedAt",l.attempt_id AS "attemptId",t.subject_name AS assessment,(l.locked_by IS NULL) AS automatic
   FROM account_locks l LEFT JOIN attempts t ON t.id=l.attempt_id WHERE l.user_id=$1 AND l.unlocked_at IS NULL`,[userId]);return l||null;
@@ -65,9 +65,10 @@ async function demandUnlocked(q:Queryable,userId:string){const lock=await openLo
 async function lockAccount(c:Queryable,userId:string,attemptId:string|null,reason:string,by:string|null){
  await c.query('INSERT INTO account_locks(id,user_id,attempt_id,reason,locked_by) VALUES($1,$2,$3,$4,$5) ON CONFLICT (user_id) WHERE unlocked_at IS NULL DO NOTHING',[randomUUID(),userId,attemptId,reason,by]);
 }
-/** Records a rule break on a proctored attempt whose row the caller has locked, and applies the Q bank's warning limit. */
+/** Records a rule break on a proctored attempt whose row the caller has locked, and applies the Q bank's warning limit.
+ * A rule the Q bank turned off is not a rule break: nothing is recorded. */
 async function recordViolation(c:Queryable,a:any,{id=randomUUID(),kind,observedAt,detail=''}:{id?:string;kind:ViolationKind;observedAt:string|Date;detail?:string}){
- const rules=proctoringOf(a);if(!rules)return null;
+ const rules=proctoringOf(a);if(!rules||!rules.rules.includes(kind))return null;
  const {rows:[v]}=await c.query(`SELECT count(*) FILTER (WHERE outcome<>'recorded')::integer AS counted,
   COALESCE(bool_or(abs(extract(epoch FROM observed_at-$2::timestamptz))*1000<$3),false) AS near FROM attempt_violations WHERE attempt_id=$1`,[a.id,observedAt,INCIDENT_MS]);
  const locked=!!await openLock(c,a.user_id);
@@ -118,7 +119,7 @@ app.post('/api/admin/subjects/:id/prepared-preview',async(req,res)=>{
  await pool.query("INSERT INTO import_previews(id,subject_id,user_id,subject_revision,questions,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '20 minutes')",[id,s.id,res.locals.account.id,s.revision,JSON.stringify(parsed)]);
  res.json({id,subject:s.name,count:parsed.length,qbankUsage:(await pool.query('SELECT count(DISTINCT qq.qbank_id)::integer n FROM qbank_questions qq JOIN questions q ON q.id=qq.question_id WHERE q.subject_id=$1',[s.id])).rows[0].n,existingCount:(await pool.query('SELECT count(*)::integer n FROM questions WHERE subject_id=$1',[s.id])).rows[0].n,topics:countTopics(parsed),sample:parsed.slice(0,3).map(publicQuestion)});
 });
-app.get('/api/admin/students',async(_req,res)=>{const {rows}=await pool.query(`SELECT a.id,a.name,a.phone,a.active,a.created_at,
+app.get('/api/admin/students',async(_req,res)=>{const {rows}=await pool.query(`SELECT a.id,a.name,a.phone,a.employee_id,a.designation,a.email,a.active,a.created_at,
  CASE WHEN l.id IS NULL THEN NULL ELSE jsonb_build_object('reason',l.reason,'lockedAt',l.locked_at,'automatic',l.locked_by IS NULL,'assessment',t.subject_name) END AS lock
  FROM accounts a LEFT JOIN account_locks l ON l.user_id=a.id AND l.unlocked_at IS NULL LEFT JOIN attempts t ON t.id=l.attempt_id WHERE a.role='student' ORDER BY a.created_at DESC`);res.json(rows);});
 app.post('/api/admin/students/:id/lock',async(req,res)=>{const reason=normalizeReason(req.body.reason);await transaction(async c=>{
@@ -147,7 +148,39 @@ app.get('/api/admin/proctoring',async(_req,res)=>{await expireAll();
   FROM account_locks l JOIN accounts a ON a.id=l.user_id LEFT JOIN attempts t ON t.id=l.attempt_id WHERE l.unlocked_at IS NULL ORDER BY l.locked_at DESC`);
  res.json({serverNow:(await dbNow(pool)).toISOString(),staleAfterMs:CLAIM_STALE_MS,rules:violationRules,attempts,locks});
 });
-app.post('/api/admin/students',async(req,res)=>{const name=String(req.body.name||'').trim(),phone=normalizePhone(req.body.phone);demand(name.length>=2&&name.length<=100,'Enter a name of 2–100 characters.');const hash=await hashPassword(req.body.password);const {rows:[u]}=await pool.query("INSERT INTO accounts(id,name,phone,password_hash,role) VALUES($1,$2,$3,$4,'student') RETURNING id,name,phone,active",[randomUUID(),name,phone,hash]);res.status(201).json(u);});
+app.post('/api/admin/students',async(req,res)=>{const l=normalizeLearner(req.body);const hash=await hashPassword(req.body.password);const {rows:[u]}=await pool.query("INSERT INTO accounts(id,name,phone,employee_id,designation,email,password_hash,role) VALUES($1,$2,$3,$4,$5,$6,$7,'student') RETURNING id,name,phone,employee_id,designation,email,active",[randomUUID(),l.name,l.phone,l.employeeId,l.designation,l.email,hash]);res.status(201).json(u);});
+// Learner upload: a preview marks each row new, already a learner, or a problem; creating then adds only the new rows.
+// Everyone uploaded signs in with the same temporary password and chooses their own at first sign-in.
+const learnerUpload=multer({storage:multer.memoryStorage(),limits:{fileSize:5*1024*1024,files:1,fields:0},fileFilter:(_req,file,cb)=>cb(null,file.originalname.toLowerCase().endsWith('.xlsx'))});
+/** Existing accounts matching these learners' phone numbers or employee IDs, keyed by phone digits and lowercased ID. */
+async function existingLearners(q:Queryable,learners:{phone:string;employeeId:string|null}[]){
+ const {rows}=await q.query("SELECT name,regexp_replace(phone,'[^0-9]','','g') AS digits,lower(employee_id) AS emp FROM accounts WHERE regexp_replace(phone,'[^0-9]','','g')=ANY($1) OR lower(employee_id)=ANY($2)",[learners.map(l=>phoneDigits(l.phone)),learners.flatMap(l=>l.employeeId?[l.employeeId.toLowerCase()]:[])]);
+ const phones=new Map<string,string>(),ids=new Map<string,string>();for(const r of rows){phones.set(r.digits,r.name);if(r.emp)ids.set(r.emp,r.name);}
+ return (l:{phone:string;employeeId:string|null})=>{const byPhone=phones.get(phoneDigits(l.phone));if(byPhone)return `Already added: ${byPhone} has this phone number.`;const byId=l.employeeId&&ids.get(l.employeeId.toLowerCase());return byId?`Already added: ${byId} has this employee ID.`:null;};
+}
+app.get('/api/admin/students/template',(_req,res)=>{res.setHeader('Content-Type','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');res.setHeader('Content-Disposition','attachment; filename="QuizNest learners.xlsx"');res.send(Buffer.from(writeLearnerTemplate()));});
+app.post('/api/admin/students/import-preview',learnerUpload.single('file'),async(req,res)=>{
+ demand(req.file,'Select an .xlsx file up to 5 MB.');const {sheet,rows}=await parseLearnerWorkbook(req.file.buffer);
+ const taken=await existingLearners(pool,rows.flatMap(r=>r.learner?[r.learner]:[]));
+ res.json({sheet,rows:rows.map(r=>{const existing=r.learner&&taken(r.learner);return {row:r.row,...(r.learner||r.values),status:r.problem?'problem':existing?'exists':'new',note:r.problem||existing||''};})});
+});
+app.post('/api/admin/students/import',async(req,res)=>{
+ demand(Array.isArray(req.body.learners)&&req.body.learners.length>0&&req.body.learners.length<=1000,'Choose 1–1,000 learners to add.');
+ const learners=(req.body.learners as unknown[]).map(normalizeLearner);
+ // Each account gets its own salt. scrypt runs on the thread pool, so hash a few at a time.
+ const hashes:string[]=[];for(let i=0;i<learners.length;i+=8)hashes.push(...await Promise.all(learners.slice(i,i+8).map(()=>hashPassword(req.body.password))));
+ const result=await transaction(async c=>{
+  await c.query("SELECT pg_advisory_xact_lock(hashtext('quiznest-learner-import'))");const taken=await existingLearners(c,learners);
+  const created:string[]=[],skipped:{name:string;reason:string}[]=[];
+  for(const [i,l] of learners.entries()){
+   const reason=taken(l);if(reason){skipped.push({name:l.name,reason});continue;}
+   const {rows:[u]}=await c.query("INSERT INTO accounts(id,name,phone,employee_id,designation,email,password_hash,role) VALUES($1,$2,$3,$4,$5,$6,$7,'student') ON CONFLICT DO NOTHING RETURNING id",[randomUUID(),l.name,l.phone,l.employeeId,l.designation,l.email,hashes[i]]);
+   if(u)created.push(u.id);else skipped.push({name:l.name,reason:'Same phone number or employee ID as another learner in this upload.'});
+  }
+  return {created:created.length,skipped};
+ });
+ res.status(201).json(result);
+});
 app.post('/api/admin/students/:id/reset-password',async(req,res)=>{const hash=await hashPassword(req.body.password);await transaction(async c=>{const r=await c.query("UPDATE accounts SET password_hash=$1,must_change_password=true WHERE id=$2 AND role='student' RETURNING id",[hash,req.params.id]);demand(r.rowCount,'Student not found.',404);await c.query('DELETE FROM sessions WHERE user_id=$1',[req.params.id]);});res.json({ok:true});});
 app.post('/api/admin/students/:id/status',async(req,res)=>{demand(typeof req.body.active==='boolean','Active must be true or false.');const r=await pool.query("UPDATE accounts SET active=$1 WHERE id=$2 AND role='student'",[req.body.active,req.params.id]);demand(r.rowCount,'Student not found.',404);res.json({ok:true});});
 app.post('/api/admin/retakes',async(req,res)=>{await transaction(async c=>{
@@ -230,12 +263,12 @@ async function saveQbankMembers(c:PoolClient,id:string,q:QbankFields){
 async function demandFreeQbankName(c:PoolClient,name:string,exceptId:string|null){const {rows:[taken]}=await c.query('SELECT 1 FROM qbanks WHERE lower(name)=lower($1) AND ($2::uuid IS NULL OR id<>$2::uuid)',[name,exceptId]);demand(!taken,`A Q bank named "${name}" already exists.`,409);}
 app.post('/api/admin/qbanks',async(req,res)=>{const q=normalizeQbank(req.body);const id=randomUUID();await transaction(async c=>{
  await c.query("SELECT pg_advisory_xact_lock(hashtext('quiznest-qbank-names'))");await demandFreeQbankName(c,q.name,null);
- await c.query('INSERT INTO qbanks(id,name,description,duration_minutes,question_count,topic_counts,available,everyone,proctored,warnings_allowed,shuffle_options) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',[id,q.name,q.description,q.durationMinutes,q.questionCount,JSON.stringify(q.topicCounts),q.available,q.everyone,q.proctored,q.warningsAllowed,q.shuffleOptions]);await saveQbankMembers(c,id,q);
+ await c.query('INSERT INTO qbanks(id,name,description,duration_minutes,question_count,topic_counts,available,everyone,proctored,warnings_allowed,shuffle_options,proctor_rules) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)',[id,q.name,q.description,q.durationMinutes,q.questionCount,JSON.stringify(q.topicCounts),q.available,q.everyone,q.proctored,q.warningsAllowed,q.shuffleOptions,q.proctorRules]);await saveQbankMembers(c,id,q);
 });res.status(201).json({id});});
 app.put('/api/admin/qbanks/:id',async(req,res)=>{const q=normalizeQbank(req.body);await transaction(async c=>{
  const {rows:[b]}=await c.query('SELECT id FROM qbanks WHERE id=$1 FOR UPDATE',[req.params.id]);demand(b,'Q bank not found.',404);
  await c.query("SELECT pg_advisory_xact_lock(hashtext('quiznest-qbank-names'))");await demandFreeQbankName(c,q.name,b.id);
- await c.query('UPDATE qbanks SET name=$1,description=$2,duration_minutes=$3,question_count=$4,topic_counts=$5,available=$6,everyone=$7,proctored=$9,warnings_allowed=$10,shuffle_options=$11 WHERE id=$8',[q.name,q.description,q.durationMinutes,q.questionCount,JSON.stringify(q.topicCounts),q.available,q.everyone,b.id,q.proctored,q.warningsAllowed,q.shuffleOptions]);await saveQbankMembers(c,b.id,q);
+ await c.query('UPDATE qbanks SET name=$1,description=$2,duration_minutes=$3,question_count=$4,topic_counts=$5,available=$6,everyone=$7,proctored=$9,warnings_allowed=$10,shuffle_options=$11,proctor_rules=$12 WHERE id=$8',[q.name,q.description,q.durationMinutes,q.questionCount,JSON.stringify(q.topicCounts),q.available,q.everyone,b.id,q.proctored,q.warningsAllowed,q.shuffleOptions,q.proctorRules]);await saveQbankMembers(c,b.id,q);
 });res.json({ok:true});});
 // Opening or closing keeps every other setting, even ones the current questions no longer satisfy.
 app.post('/api/admin/qbanks/:id/status',async(req,res)=>{demand(typeof req.body.available==='boolean','Choose whether the Q bank is open.');const r=await pool.query('UPDATE qbanks SET available=$1 WHERE id=$2',[req.body.available,req.params.id]);demand(r.rowCount,'Q bank not found.',404);res.json({ok:true});});
@@ -247,11 +280,11 @@ app.delete('/api/admin/qbanks/:id',async(req,res)=>{await transaction(async c=>{
 // Learners see the open Q banks they may take, with the length an attempt will actually have.
 const accessible="(b.everyone OR EXISTS(SELECT 1 FROM qbank_assignments a WHERE a.qbank_id=b.id AND a.user_id=$1))";
 app.get('/api/qbanks',async(_req,res)=>{await expireAll();const me=res.locals.account.id;
- const {rows}=await pool.query(`SELECT b.id,b.name,b.description,b.duration_minutes,b.question_count,b.topic_counts,b.proctored,b.warnings_allowed,COALESCE(r.additional,0) AS additional,
+ const {rows}=await pool.query(`SELECT b.id,b.name,b.description,b.duration_minutes,b.question_count,b.topic_counts,b.proctored,b.warnings_allowed,b.proctor_rules,COALESCE(r.additional,0) AS additional,
   ${topicPool} AS pool
   FROM qbanks b LEFT JOIN qbank_retakes r ON r.qbank_id=b.id AND r.user_id=$1 WHERE b.available AND ${accessible} ORDER BY b.created_at`,[me]);
  const {rows:attempts}=await pool.query('SELECT id,qbank_id,status,result,started_at,submitted_at FROM attempts WHERE user_id=$1 ORDER BY started_at DESC',[me]);
- res.json(rows.map(b=>({id:b.id,name:b.name,description:b.description,duration_minutes:b.duration_minutes,question_count:qbankAttemptLength(b.pool,b.question_count,b.topic_counts),proctored:b.proctored,warnings_allowed:b.warnings_allowed,attempts:attempts.filter(a=>a.qbank_id===b.id),allowedAttempts:1+b.additional})));
+ res.json(rows.map(b=>({id:b.id,name:b.name,description:b.description,duration_minutes:b.duration_minutes,question_count:qbankAttemptLength(b.pool,b.question_count,b.topic_counts),proctored:b.proctored,warnings_allowed:b.warnings_allowed,proctor_rules:b.proctor_rules,attempts:attempts.filter(a=>a.qbank_id===b.id),allowedAttempts:1+b.additional})));
 });
 // A learner's own history, including attempts at Q banks that have since closed.
 app.get('/api/attempts',async(_req,res)=>{await expireAll();const {rows}=await pool.query('SELECT id,qbank_id,subject_name,status,result,started_at,submitted_at FROM attempts WHERE user_id=$1 ORDER BY started_at DESC',[res.locals.account.id]);res.json(rows);});
@@ -267,7 +300,7 @@ app.post('/api/qbanks/:id/start',async(req,res)=>{
   demand(b?.available,'This Q bank is not available to you.',404);
   demand(previous.length<1+b.additional,'You have completed your allowed attempts. Contact your administrator for a retake.',409);
   const {rows:candidates}=await c.query('SELECT q.id,q.source_id AS "sourceId",q.topic,q.text,q.options,q.correct_option AS "correctOptionId",q.explanation,q.subject_id AS "subjectId",s.name AS "subjectName" FROM qbank_questions qq JOIN questions q ON q.id=qq.question_id JOIN subjects s ON s.id=q.subject_id WHERE qq.qbank_id=$1',[b.id]);
-  const proctoring:Proctoring={proctored:b.proctored,warningsAllowed:b.warnings_allowed,shuffleOptions:b.shuffle_options};
+  const proctoring:Proctoring={proctored:b.proctored,warningsAllowed:b.warnings_allowed,shuffleOptions:b.shuffle_options,rules:b.proctor_rules};
   const picked=selectQbankQuestions(candidates,b.question_count,b.topic_counts),qs=b.shuffle_options?picked.map(shuffleAnswerOptions):picked;
   const config={durationMinutes:b.duration_minutes,questionCount:qs.length,topicCounts:b.topic_counts,qbankId:b.id,proctoring};
   // The starting tab holds a proctored attempt from the first moment.
@@ -365,7 +398,7 @@ app.get('/{*path}',(_req,res)=>res.set('Cache-Control','no-cache').sendFile(path
 app.use((error:any,_req:express.Request,res:express.Response,_next:express.NextFunction)=>{
  const status=error instanceof AppError?error.status:error.type==='entity.too.large'?413:error.code==='23505'?409:error.code==='22P02'||error instanceof SyntaxError?400:error instanceof multer.MulterError?400:500;
  if(status===500)console.error('Request failed',error.message);
- res.status(status).json({error:status===500?'Something went wrong. Please try again.':status===413?'This request is too large. Shorten the text and try again.':error.code==='23505'?'This name or phone number already exists.':status===400&&error.code==='22P02'?'Invalid record ID.':error.message});
+ res.status(status).json({error:status===500?'Something went wrong. Please try again.':status===413?'This request is too large. Shorten the text and try again.':error.code==='23505'?error.constraint==='accounts_employee_id'?'This employee ID already exists.':'This name or phone number already exists.':status===400&&error.code==='22P02'?'Invalid record ID.':error.message});
 });
 const dummyHash=await hashPassword(secret());
 await transaction(async c=>{await c.query("SELECT pg_advisory_xact_lock(hashtext('quiznest-bootstrap'))");const {rows:[exists]}=await c.query("SELECT id FROM accounts WHERE role='admin' LIMIT 1");if(!exists){await c.query("INSERT INTO accounts(id,name,phone,password_hash,role,must_change_password) VALUES($1,$2,$3,$4,'admin',false)",[randomUUID(),process.env.ADMIN_NAME||'Administrator',normalizePhone(process.env.ADMIN_PHONE),await hashPassword(process.env.ADMIN_PASSWORD!)]);for(const [name,description] of [['Docker','Containers, image builds, networking, and Compose.'],['AWS','Core cloud services, IAM, and container workloads.'],['Playwright','Reliable browser tests, from locators to assertions.']])await c.query('INSERT INTO subjects(id,name,description) VALUES($1,$2,$3) ON CONFLICT(name) DO NOTHING',[randomUUID(),name,description]);}});

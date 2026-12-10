@@ -475,3 +475,9 @@ At the product owner's request, a proctored Q bank enforces its rules instead of
 - **Visibility:** administrators see live tab state, rule breaks, and locks. Each attempt's details list every rule break with its time and outcome. Learners see their warnings during the test and their rule breaks afterwards.
 
 These are browser-reported signals. The PRD's earlier caveats still hold: a browser cannot inspect other tabs or devices, and a learner with developer tools can suppress reports. Locks are for follow-up by a person, not proof of cheating.
+
+**Rule selection (follow-up request):** each proctored Q bank turns every rule, and the two protections (copy blocking and the watermark), on or off; all start on, and at least one must stay on. A rule that is off is never recorded as a rule break and is not shown to learners. Attempts keep the rules they started with.
+
+## 20. Uploading learners (added after the MVP)
+
+At the product owner's request, administrators add learners in bulk from an Excel staff list, in the layout of the team's HR export: a title row, then S.no, Emp ID, Full Name, Designation, Email and Phone. Only Full Name and Phone are required. The upload is previewed row by row (new, already added, or a problem) and adds only the new rows. Everyone added gets one temporary password, 1234 by default, and must choose their own password at first sign-in, as with learners added by hand. Accounts gain optional employee ID (unique), designation and email, which can also be entered by hand. PDF lists are not supported: their tables cannot be read reliably.

@@ -1,6 +1,26 @@
 import {useEffect,useRef,useState,type ReactNode} from 'react';
 import type {Lock} from './Monitoring';
 
+/** The rules a proctored Q bank turns on one by one, in the server's order (PROCTOR_RULES). */
+export const ALL_RULES=['tab_hidden','focus_lost','fullscreen_exit','split_screen','second_screen','second_tab','left_page','block_copy','watermark'] as const;
+export type RuleKey=typeof ALL_RULES[number];
+/** Rule breaks use a warning, then lock the account. Protections only deter. */
+export const BREAK_RULES=ALL_RULES.slice(0,7),PROTECTIONS=ALL_RULES.slice(7);
+/** Each rule's name on the Q bank, a hint for administrators, and what learners are told before they start. */
+export const RULE_TEXT:Record<RuleKey,{label:string;hint?:string;learner:string}>={
+ tab_hidden:{label:'Switching tabs or minimizing the browser',learner:'Stay in this tab. Switching tabs or minimizing the browser breaks a rule.'},
+ focus_lost:{label:'Switching to another window or app',hint:'For more than 3 seconds.',learner:"Don't switch to another window or app."},
+ fullscreen_exit:{label:'Leaving fullscreen',hint:'Questions are hidden until the learner is back in fullscreen.',learner:'It runs in fullscreen. Your questions are hidden whenever QuizNest is not filling your screen, and leaving fullscreen breaks a rule.'},
+ split_screen:{label:'Split screen or a smaller window',hint:'Checked in fullscreen. Questions are hidden meanwhile.',learner:"Don't use split screen or make the window smaller."},
+ second_screen:{label:'Connecting a second screen',hint:'Chrome and Edge only. Questions are hidden meanwhile.',learner:'Use one screen. You cannot start with a second screen connected, and connecting one breaks a rule.'},
+ second_tab:{label:'Opening it in a second tab or on another device',hint:'Either way, only one tab shows the questions at a time.',learner:'Open it in one tab on one device. Opening it anywhere else breaks a rule.'},
+ left_page:{label:'Closing it for more than a minute',hint:'A quick refresh is fine.',learner:'Closing it for more than a minute breaks a rule. A quick refresh does not.'},
+ block_copy:{label:'Turn off copying, pasting, right-click and printing',learner:'Copying, pasting, right-click and printing are turned off.'},
+ watermark:{label:"Show a watermark with the learner's name and phone",learner:'Your name and phone number appear faintly over the questions.'},
+};
+/** Attempts and Q banks from before rules could be chosen keep every rule. */
+export const rulesOf=(rules?:readonly string[]|null)=>new Set<string>(rules??ALL_RULES);
+
 /** Chrome and Edge report whether the device has more than one screen. Other browsers leave it undefined. */
 export const screenExtended=()=>(window.screen as Screen&{isExtended?:boolean}).isExtended===true;
 export const fullscreenSupported=()=>!!document.fullscreenEnabled;
@@ -14,13 +34,13 @@ function splitScreen(){
 
 /**
  * Browser-side proctoring for a learner's open proctored attempt.
- * - While `enabled`: blocks copying, pasting, the context menu, printing and developer shortcuts (logging each), and
- *   keeps the screen awake so an idle display does not hide the page.
+ * - While `enabled`: keeps the screen awake so an idle display does not hide the page. With `blockCopy`, also blocks
+ *   copying, pasting, the context menu, printing and developer shortcuts, logging each.
  * - While `watching` (this tab holds the attempt and the account is unlocked): reports focus lost to another window,
  *   split screen, and a second screen being connected. Tab switches and fullscreen exits are reported by useMonitoring.
  * These are deterrents a determined learner with developer tools can bypass, not proof of anything.
  */
-export function useProctorGuards(enabled:boolean,watching:boolean,report:(kind:string)=>void){
+export function useProctorGuards(enabled:boolean,watching:boolean,report:(kind:string)=>void,blockCopy=true){
  const [extended,setExtended]=useState(screenExtended),[split,setSplit]=useState(splitScreen);
  const reportRef=useRef(report),watchRef=useRef(watching);reportRef.current=report;watchRef.current=watching;
  useEffect(()=>{
@@ -50,13 +70,14 @@ export function useProctorGuards(enabled:boolean,watching:boolean,report:(kind:s
   const screens=()=>{const now=screenExtended();setExtended(now);if(now&&!wasExtended)send('second_screen');wasExtended=now;};
   let sentinel:{release:()=>Promise<void>}|null=null;
   async function wake(){try{const lock=(navigator as Navigator&{wakeLock?:{request:(t:'screen')=>Promise<{release:()=>Promise<void>}>}}).wakeLock;if(lock&&document.visibilityState==='visible')sentinel=await lock.request('screen');}catch{/* Not allowed or unsupported: the page still works. */}}
-  void wake();document.body.classList.add('proctored-attempt');
-  const listeners:[EventTarget,string,EventListener][]=[[document,'copy',copy],[document,'cut',copy],[document,'paste',paste],[document,'contextmenu',menu],[document,'selectstart',quiet],[document,'dragstart',quiet],
-   [document,'keydown',key as EventListener],[document,'keyup',screenshot as EventListener],[window,'beforeprint',printing],[window,'blur',blur],[window,'focus',focus],[document,'visibilitychange',hidden],
+  void wake();if(blockCopy)document.body.classList.add('proctored-attempt');
+  const blockers:[EventTarget,string,EventListener][]=[[document,'copy',copy],[document,'cut',copy],[document,'paste',paste],[document,'contextmenu',menu],[document,'selectstart',quiet],[document,'dragstart',quiet],
+   [document,'keydown',key as EventListener],[document,'keyup',screenshot as EventListener],[window,'beforeprint',printing]];
+  const listeners:[EventTarget,string,EventListener][]=[...(blockCopy?blockers:[]),[window,'blur',blur],[window,'focus',focus],[document,'visibilitychange',hidden],
    [window,'resize',resize],[document,'fullscreenchange',resize],[scr,'change',screens]];
   for(const [target,type,fn] of listeners)target.addEventListener(type,fn);
   return()=>{for(const [target,type,fn] of listeners)target.removeEventListener(type,fn);clearTimeout(focusTimer);clearTimeout(resizeTimer);document.body.classList.remove('proctored-attempt');void sentinel?.release().catch(()=>{});};
- },[enabled]);
+ },[enabled,blockCopy]);
  return {extended,split};
 }
 
