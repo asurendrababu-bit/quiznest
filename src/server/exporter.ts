@@ -22,19 +22,30 @@ function sheet(rows:string[][],widths:number[]){
 
 const styles=`${XML}<styleSheet xmlns="${NS}"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
 
+type Sheet={name:string;rows:string[][];widths:number[]};
+/** A workbook of literal-text sheets, each with a bold, frozen header row. */
+function workbook(sheets:Sheet[]):Uint8Array{
+ const n=sheets.map((_,i)=>i+1);
+ return zipSync({
+  '[Content_Types].xml':strToU8(`${XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${n.map(i=>`<Override PartName="/xl/worksheets/sheet${i}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`),
+  '_rels/.rels':strToU8(`${XML}<Relationships xmlns="${PKG}"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`),
+  'xl/workbook.xml':strToU8(`${XML}<workbook xmlns="${NS}" xmlns:r="${REL}"><sheets>${sheets.map((s,i)=>`<sheet name="${escape(s.name)}" sheetId="${i+1}" r:id="rId${i+1}"/>`).join('')}</sheets></workbook>`),
+  'xl/_rels/workbook.xml.rels':strToU8(`${XML}<Relationships xmlns="${PKG}">${n.map(i=>`<Relationship Id="rId${i}" Type="${REL}/worksheet" Target="worksheets/sheet${i}.xml"/>`).join('')}<Relationship Id="rId${sheets.length+1}" Type="${REL}/styles" Target="styles.xml"/></Relationships>`),
+  'xl/styles.xml':strToU8(styles),
+  ...Object.fromEntries(sheets.map((s,i)=>[`xl/worksheets/sheet${i+1}.xml`,strToU8(sheet(s.rows,s.widths))])),
+ });
+}
+
 export function writeWorkbook(questions:Question[]):Uint8Array{
  const option=(q:Question,id:string)=>q.options.find(o=>o.id===id)?.text??'';
  const bank=[['Question ID','Topic','Question','Option A','Option B','Option C','Option D'],...questions.map(q=>[q.sourceId??'',q.topic,q.text,option(q,'A'),option(q,'B'),option(q,'C'),option(q,'D')])];
  const key=[['Question ID','Correct answer','Explanation'],...questions.map(q=>[q.sourceId??'',q.correctOptionId,q.explanation])];
- return zipSync({
-  '[Content_Types].xml':strToU8(`${XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`),
-  '_rels/.rels':strToU8(`${XML}<Relationships xmlns="${PKG}"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`),
-  'xl/workbook.xml':strToU8(`${XML}<workbook xmlns="${NS}" xmlns:r="${REL}"><sheets><sheet name="Question Bank" sheetId="1" r:id="rId1"/><sheet name="Instructor Key" sheetId="2" r:id="rId2"/></sheets></workbook>`),
-  'xl/_rels/workbook.xml.rels':strToU8(`${XML}<Relationships xmlns="${PKG}"><Relationship Id="rId1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${REL}/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Type="${REL}/styles" Target="styles.xml"/></Relationships>`),
-  'xl/styles.xml':strToU8(styles),
-  'xl/worksheets/sheet1.xml':strToU8(sheet(bank,[12,18,60,30,30,30,30])),
-  'xl/worksheets/sheet2.xml':strToU8(sheet(key,[12,16,70])),
- });
+ return workbook([{name:'Question Bank',rows:bank,widths:[12,18,60,30,30,30,30]},{name:'Instructor Key',rows:key,widths:[12,16,70]}]);
+}
+
+/** An empty learner list in the layout the learner upload reads. Only Full Name and Phone are required. */
+export function writeLearnerTemplate():Uint8Array{
+ return workbook([{name:'Learners',rows:[['S.no','Emp ID','Full Name','Designation','Email','Phone']],widths:[8,14,30,28,34,18]}]);
 }
 
 /** A download filename from the subject name: ASCII fallback plus an RFC 5987 UTF-8 form. */

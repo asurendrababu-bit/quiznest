@@ -4,7 +4,7 @@
     "build": "tsc -p tsconfig.server.json && vite build",
     "start": "node dist/server/index.js",
     "test": "tsx --test tests/domain.test.ts tests/importer.test.ts tests/exporter.test.ts tests/security.test.ts tests/version.test.ts tests/monitoring.test.ts",
-    "test:integration": "tsx --test tests/integration.test.ts",
+    "test:integration": "tsx --test tests/integration.test.ts tests/proctoring.test.ts tests/learners.test.ts",
     "test:e2e": "playwright test",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit"
   },

@@ -1,6 +1,7 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';
 import {parseWorkbook} from '../src/server/importer.js';
 const base=process.env.TEST_BASE_URL;const enabled=!!base;
+// These tests cover Q bank rules, snapshots and expiry, so their Q banks are not proctored. tests/proctoring.test.ts covers proctoring.
 test('API workflow: roles, import, Q bank quotas, snapshot, expiry, grading, and retakes',{skip:!enabled},async()=>{
  let cookie='',csrf='';
  async function call(url:string,method='GET',body?:unknown){const r=await fetch(`${base}/api${url}`,{method,headers:{'Content-Type':'application/json',...(cookie?{Cookie:cookie}:{}),...(csrf?{'x-csrf-token':csrf}:{}),Origin:process.env.APP_ORIGIN||'http://localhost:8090'},body:body===undefined?undefined:JSON.stringify(body)});if(r.headers.get('set-cookie'))cookie=r.headers.get('set-cookie')!.split(';')[0];return {status:r.status,data:await r.json()};}
@@ -15,7 +16,7 @@ test('API workflow: roles, import, Q bank quotas, snapshot, expiry, grading, and
  assert.equal((await call(`/admin/imports/${preview.data.id}/confirm`,'POST',{})).status,200);
  assert.equal((await call(`/admin/imports/${preview.data.id}/confirm`,'POST',{})).status,409);
  const subjectQuestionIds=async()=>(await call('/admin/questions')).data.filter((q:any)=>q.subjectId===subject.id).map((q:any)=>q.id);
- const qb={name:`Integration ${Date.now()}`,description:'',durationMinutes:5,questionCount:2,topicCounts:{[`${subject.id}:Fundamentals`]:2},available:true,everyone:true,questionIds:await subjectQuestionIds(),userIds:[]};
+ const qb={name:`Integration ${Date.now()}`,description:'',durationMinutes:5,questionCount:2,topicCounts:{[`${subject.id}:Fundamentals`]:2},available:true,proctored:false,everyone:true,questionIds:await subjectQuestionIds(),userIds:[]};
  const made=await call('/admin/qbanks','POST',qb);assert.equal(made.status,201);const qbankId=made.data.id;
  const tooMany=await call('/admin/qbanks','POST',{...qb,name:`${qb.name} too many`,questionCount:9,topicCounts:{[`${subject.id}:Fundamentals`]:9}});assert.equal(tooMany.status,400);assert.match(tooMany.data.error,/Fundamentals" has \d+ selected questions?, fewer than the 9/);
  assert.equal((await call(`/admin/subjects/${subject.id}/config`,'PUT',{durationMinutes:5,questionCount:2,topicCounts:{},available:true})).status,404);
@@ -107,7 +108,7 @@ test('API: manual question add, edit, delete, Q bank pools, snapshots, and Excel
  assert.equal((await call(`/admin/questions/${first.data.id}`,'PUT',{...q0,sourceId:'2'})).status,409);
  // Q banks own topic quotas. Deleting or moving a question they draw from is allowed and only shrinks what an attempt gets.
  const net=`${subject.id}:Networking`,sto=`${subject.id}:Storage`;
- const qb={name:`Manual QB ${Date.now()}`,description:'',durationMinutes:5,questionCount:3,topicCounts:{[net]:2,[sto]:1},available:true,everyone:true,questionIds:[first.data.id,second.data.id,storage.data.id],userIds:[]};
+ const qb={name:`Manual QB ${Date.now()}`,description:'',durationMinutes:5,questionCount:3,topicCounts:{[net]:2,[sto]:1},available:true,proctored:false,everyone:true,questionIds:[first.data.id,second.data.id,storage.data.id],userIds:[]};
  const made=await call('/admin/qbanks','POST',qb);assert.equal(made.status,201);
  const qbankNow=async()=>(await call('/admin/qbanks')).data.find((b:any)=>b.id===made.data.id);
  assert.equal((await qbankNow()).attempt_length,3);assert.deepEqual((await subjectNow()).qbank_names,[qb.name]);
@@ -166,7 +167,7 @@ test('API: Q banks hold the rules and the audience; phones need no country code;
  const q=async(subject:any,topic:string,text:string)=>(await call(`/admin/subjects/${subject.id}/questions`,'POST',{topic,text,options:['a','b','c','d'],correctOptionId:'B',explanation:'Because b.'})).data;
  const picks=[await q(docker,'Images','D1?'),await q(docker,'Images','D2?'),await q(aws,'S3','A1?'),await q(aws,'S3','A2?')];const spare=await q(aws,'S3','Unused?');
  const all=(await call('/admin/questions')).data;assert.ok(picks.every(p=>all.some((x:any)=>x.id===p.id&&x.subjectName)));
- const body={name:`Mixed check ${stamp}`,description:'Docker and AWS',durationMinutes:10,questionCount:3,available:true,questionIds:picks.map(p=>p.id),userIds:[created.data.id]};
+ const body={name:`Mixed check ${stamp}`,description:'Docker and AWS',durationMinutes:10,questionCount:3,available:true,proctored:false,questionIds:picks.map(p=>p.id),userIds:[created.data.id]};
  for(const [change,status] of [[{questionCount:5},400],[{questionIds:[crypto.randomUUID()],questionCount:null},409],[{userIds:[login.data.user.id]},409]] as const)assert.equal((await call('/admin/qbanks','POST',{...body,...change})).status,status);
  const made=await call('/admin/qbanks','POST',body);assert.equal(made.status,201);const id=made.data.id;
  assert.equal((await call('/admin/qbanks','POST',{...body,name:body.name.toUpperCase()})).status,409);
