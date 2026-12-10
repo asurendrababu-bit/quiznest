@@ -13,6 +13,8 @@ import {useBottomSheetDrag} from './useBottomSheetDrag';
  *   Space to choose, Escape to close (without closing a surrounding dialog), and type-ahead.
  * - A wrapping <label> names it when no `ariaLabel` is given; `name` submits the value with a form.
  * - Colours come from the theme tokens, so the light and dark themes both match.
+ * - A scroll closes the list only if it moved the trigger. Any scroll is not enough: a scroll that ended just before
+ *   the list opened, such as bringing the trigger into view to click it, reports its event a frame later.
  */
 export type SelectOption={label:string;value:string|number};
 type Props={
@@ -35,7 +37,7 @@ export default function ThemedSelect({value,onChange,options,placeholder,disable
  const [open,setOpen]=useState(false),[isMobile,setIsMobile]=useState(false),[dropPos,setDropPos]=useState<DropPos|null>(null),[search,setSearch]=useState(''),[active,setActive]=useState(-1),[labelText,setLabelText]=useState('');
  const uid=useId(),listId=`${uid}list`,optionId=(i:number)=>`${uid}option${i}`;
  const rootRef=useRef<HTMLDivElement>(null),triggerRef=useRef<HTMLButtonElement>(null),searchRef=useRef<HTMLInputElement>(null),layerRef=useRef<HTMLDivElement>(null),listRef=useRef<HTMLDivElement>(null),handleRef=useRef<HTMLDivElement>(null);
- const searchFocused=useRef(false),dragging=useRef(false),skipClick=useRef(false),typeahead=useRef({text:'',at:0});
+ const searchFocused=useRef(false),dragging=useRef(false),skipClick=useRef(false),typeahead=useRef({text:'',at:0}),anchor=useRef<{top:number;left:number}|null>(null);
  const {sheetRef,backdropRef,handleProps}=useBottomSheetDrag({onClose:()=>setOpen(false),onDragMove:dy=>{
   dragging.current=dy>0;const pill=handleRef.current;if(!pill)return;
   // The handle grows and takes the brand colour as the drag progresses.
@@ -60,20 +62,19 @@ export default function ThemedSelect({value,onChange,options,placeholder,disable
  // Keep the highlighted option in view by scrolling the list only, never the page (a page scroll closes the list).
  useEffect(()=>{const list=listRef.current,option=open&&active>=0?document.getElementById(optionId(active)):null;if(!list||!option)return;
   if(option.offsetTop<list.scrollTop)list.scrollTop=option.offsetTop;else if(option.offsetTop+option.offsetHeight>list.scrollTop+list.clientHeight)list.scrollTop=option.offsetTop+option.offsetHeight-list.clientHeight;},[open,active]);
- // Close on a click or scroll outside, and on desktop resize; the list is placed where the trigger was.
+ // Close on a click outside, on desktop resize, and on a scroll outside that moves the trigger: the list is placed where the trigger was.
  useEffect(()=>{if(!open)return;
   const inside=(t:EventTarget|null)=>t instanceof Node&&(!!rootRef.current?.contains(t)||!!layerRef.current?.contains(t));
-  // A scroll event fired just after opening comes from the scroll that brought the trigger into view, not from the user.
-  const openedAt=performance.now();
-  const onScroll=(e:Event)=>{if(e.type==='scroll'&&performance.now()-openedAt<250)return;if(!searchFocused.current&&!inside(e.target))setOpen(false);};
+  const moved=()=>{const at=anchor.current,now=triggerRef.current?.getBoundingClientRect();return !at||!now||Math.abs(now.top-at.top)>1||Math.abs(now.left-at.left)>1;};
+  const onScroll=(e:Event)=>{if(!searchFocused.current&&!inside(e.target)&&moved())setOpen(false);};
   const onPointerDown=(e:PointerEvent)=>{if(!isMobile&&!inside(e.target))setOpen(false);};
   const onResize=()=>{if(!isMobile)setOpen(false);};
-  window.addEventListener('scroll',onScroll,true);window.addEventListener('wheel',onScroll,{passive:true});window.addEventListener('resize',onResize);document.addEventListener('pointerdown',onPointerDown);
-  return()=>{window.removeEventListener('scroll',onScroll,true);window.removeEventListener('wheel',onScroll);window.removeEventListener('resize',onResize);document.removeEventListener('pointerdown',onPointerDown);};
+  window.addEventListener('scroll',onScroll,true);window.addEventListener('resize',onResize);document.addEventListener('pointerdown',onPointerDown);
+  return()=>{window.removeEventListener('scroll',onScroll,true);window.removeEventListener('resize',onResize);document.removeEventListener('pointerdown',onPointerDown);};
  },[open,isMobile]);
 
  function place(){
-  const trigger=triggerRef.current;if(!trigger)return;const rect=trigger.getBoundingClientRect();
+  const trigger=triggerRef.current;if(!trigger)return;const rect=trigger.getBoundingClientRect();anchor.current={top:rect.top,left:rect.left};
   const count=searchable?Math.min(maxVisible,options.length):options.length+(placeholder?1:0);
   const height=Math.min(count*ROW_HEIGHT+16,LIST_MAX)+(searchable?SEARCH_HEIGHT:0),width=Math.max(rect.width,220);
   const openUp=window.innerHeight-rect.bottom<height+8&&rect.top>height;
