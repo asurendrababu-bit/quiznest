@@ -10,6 +10,7 @@ async function call(s:Session,url:string,method='GET',body?:unknown,clientId?:st
 async function login(phone:string,password:string){const s={cookie:'',csrf:''};const r=await call(s,'/login','POST',{phone,password});assert.equal(r.status,200,JSON.stringify(r.data));s.csrf=r.data.csrf;return s;}
 const sleep=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
 const event=(kind:string,extra:Record<string,unknown>={})=>({id:randomUUID(),kind,observedAt:new Date().toISOString(),hidden:kind==='visibility_hidden',fullscreen:kind!=='fullscreen_exit',offscreenMs:0,...extra});
+const ALL_RULES=['tab_hidden','focus_lost','fullscreen_exit','split_screen','second_screen','second_tab','left_page','block_copy','watermark'];
 const beat=(s:Session,id:string,tab:string,...kinds:string[])=>call(s,`/attempts/${id}/monitoring`,'POST',{events:(kinds.length?kinds:['checkpoint']).map(k=>event(k))},tab);
 
 test('API: proctored attempts hold one tab, warn, lock, unlock, and continue; timing rules use real time',{skip:!enabled},async()=>{
@@ -50,7 +51,7 @@ test('API: proctored attempts hold one tab, warn, lock, unlock, and continue; ti
  // Learner 1: the starting tab holds the attempt; other tabs and header-less reads get no questions.
  const [tabA,tabB]=[randomUUID(),randomUUID()];
  const started=await call(l1.s,`/qbanks/${proctored}/start`,'POST',{},tabA);assert.equal(started.status,200);const a=started.data;
- assert.equal(a.questions.length,3);assert.equal(a.claimRequired,false);assert.deepEqual(a.proctoring,{proctored:true,warningsAllowed:1,shuffleOptions:true});assert.equal(a.proctor.warningsUsed,0);
+ assert.equal(a.questions.length,3);assert.equal(a.claimRequired,false);assert.deepEqual(a.proctoring,{proctored:true,warningsAllowed:1,shuffleOptions:true,rules:ALL_RULES});assert.equal(a.proctor.warningsUsed,0);
  for(const q of a.questions)assert.deepEqual(q.options.map((o:any)=>o.id).sort(),['A','B','C','D']);
  const peek=(await call(l1.s,`/attempts/${a.id}`)).data;assert.deepEqual(peek.questions,[]);assert.equal(peek.claimRequired,true);
  assert.equal((await call(l1.s,`/attempts/${a.id}`,'GET',undefined,tabA)).data.questions.length,3);
@@ -113,4 +114,30 @@ test('API: proctored attempts hold one tab, warn, lock, unlock, and continue; ti
  assert.equal((await call(admin,`/admin/students/${l1.id}/unlock`,'POST',{})).status,200);
  assert.equal((await call(l1.s,'/me')).data.lock,null);
  await timed;
+});
+
+test('API: a Q bank\'s chosen rules decide what breaks a rule; attempts keep the rules they started with',{skip:!enabled},async()=>{
+ const admin=await login(process.env.ADMIN_PHONE!,process.env.ADMIN_PASSWORD!);const stamp=Date.now();
+ const subject=(await call(admin,'/admin/subjects','POST',{name:`Rules ${stamp}`})).data;
+ const preview=await call(admin,`/admin/subjects/${subject.id}/prepared-preview`,'POST',{bank:'aws'});assert.equal((await call(admin,`/admin/imports/${preview.data.id}/confirm`,'POST',{})).status,200);
+ const questionIds=(await call(admin,'/admin/questions')).data.filter((q:any)=>q.subjectId===subject.id).map((q:any)=>q.id);
+ const phone=`76${String(stamp).slice(-8)}1`,created=await call(admin,'/admin/students','POST',{name:'Rules Learner',phone,password:'temp'});assert.equal(created.status,201);
+ const s=await login(phone,'temp');assert.equal((await call(s,'/password','POST',{currentPassword:'temp',password:'rules'})).status,200);
+ const body=(extra:Record<string,unknown>)=>({name:`Rules ${stamp}`,description:'',durationMinutes:10,questionCount:3,topicCounts:{},available:true,everyone:false,questionIds,userIds:[created.data.id],...extra});
+ const none=await call(admin,'/admin/qbanks','POST',body({proctorRules:[]}));assert.equal(none.status,400);assert.match(none.data.error,/at least one proctoring rule/);
+ assert.equal((await call(admin,'/admin/qbanks','POST',body({proctorRules:['webcam']}))).status,400);
+ // Only a second tab breaks a rule here; the watermark is the one protection.
+ const id=(await call(admin,'/admin/qbanks','POST',body({proctorRules:['watermark','second_tab']}))).data.id;
+ assert.deepEqual((await call(admin,'/admin/qbanks')).data.find((b:any)=>b.id===id).proctor_rules,['second_tab','watermark']);
+ assert.deepEqual((await call(s,'/qbanks')).data.find((b:any)=>b.id===id).proctor_rules,['second_tab','watermark']);
+ const [tabA,tabB]=[randomUUID(),randomUUID()];
+ const a=(await call(s,`/qbanks/${id}/start`,'POST',{},tabA)).data;assert.deepEqual(a.proctoring.rules,['second_tab','watermark']);
+ // Rules turned off after the start do not change the open attempt.
+ assert.equal((await call(admin,`/admin/qbanks/${id}`,'PUT',body({proctorRules:['tab_hidden']}))).status,200);
+ const quiet=await beat(s,a.id,tabA,'visibility_hidden','visibility_visible','fullscreen_exit','focus_lost','split_screen','second_screen');
+ assert.equal(quiet.status,200);assert.deepEqual(quiet.data.proctor.outcomes,[]);assert.equal(quiet.data.proctor.lock,null);
+ assert.equal((await call(admin,`/attempts/${a.id}/monitoring`)).data.violations.length,0,'turned-off rules are logged as events, never as rule breaks');
+ assert.equal((await call(s,`/attempts/${a.id}/claim`,'POST',{},tabB)).status,409);
+ const caught=await beat(s,a.id,tabA);assert.deepEqual(caught.data.proctor.outcomes.map((o:any)=>[o.kind,o.outcome]),[['second_tab','locked']]);
+ assert.match((await call(s,'/me')).data.lock.reason,/another tab or on another device/);
 });

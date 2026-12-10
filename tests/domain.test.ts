@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {grade,publicQuestion,deadlineExpired,normalizePhone,normalizeQuestion,nextSourceId,compareSourceIds,phoneDigits,normalizeQbank,selectQbankQuestions,checkTopicCounts,qbankAttemptLength,topicKey,violationOutcome,lockReason,minutesAway,shuffleAnswerOptions,positionDependent,normalizeReason,violationForEvent,type Question} from '../src/server/domain.js';
+import {grade,publicQuestion,deadlineExpired,normalizePhone,normalizeQuestion,nextSourceId,compareSourceIds,phoneDigits,normalizeQbank,selectQbankQuestions,checkTopicCounts,qbankAttemptLength,topicKey,violationOutcome,lockReason,minutesAway,shuffleAnswerOptions,positionDependent,normalizeReason,violationForEvent,normalizeProctorRules,normalizeLearner,PROCTOR_RULES,violationRules,type Question} from '../src/server/domain.js';
 const bank:Question[]=Array.from({length:10},(_,i)=>({id:String(i),topic:i<5?'Network':'Storage',text:`Question ${i}`,options:'ABCD'.split('').map(id=>({id,text:id})),correctOptionId:'A',explanation:'Because A.'}));
 test('grades correct, incorrect, and unanswered; ignores unrelated answer IDs',()=>{const result=grade(bank.slice(0,3),{'0':'A','1':'B','not-a-question':'A'});assert.equal(result.correct,1);assert.equal(result.incorrect,1);assert.equal(result.unanswered,1);assert.equal(result.percentage,33.33);assert.equal(result.topics.Network.total,3);});
 test('public question has no answer key or explanation',()=>{assert.deepEqual(Object.keys(publicQuestion(bank[0])).sort(),['id','options','text','topic']);});
@@ -85,4 +85,19 @@ test('answer options shuffle as a whole, except questions whose options depend o
  for(const text of ['All of the above','None of these','Both A and B','A or C','Neither of them','Option B is wrong'])assert.equal(positionDependent([{id:'A',text:'x'},{id:'B',text}]),true,text);
  assert.equal(positionDependent([{id:'A',text:'Always use above-average memory'},{id:'B',text:'A bucket and a queue'}]),false);
  const fixed={...q,options:[...q.options.slice(0,3),{id:'D',text:'All of the above'}]};assert.deepEqual(shuffleAnswerOptions(fixed).options,fixed.options);
+});
+test('proctored Q banks keep every rule unless told otherwise, in a fixed order, and need at least one',()=>{
+ assert.deepEqual(normalizeQbank(qbank).proctorRules,[...PROCTOR_RULES]);
+ assert.deepEqual(PROCTOR_RULES.slice(0,7),Object.keys(violationRules),'every rule break is a rule a Q bank can turn off');
+ assert.deepEqual(normalizeProctorRules(['watermark','tab_hidden','tab_hidden']),['tab_hidden','watermark']);
+ assert.deepEqual(normalizeQbank({...qbank,proctorRules:['second_tab']}).proctorRules,['second_tab']);
+ assert.throws(()=>normalizeQbank({...qbank,proctorRules:[]}),/at least one proctoring rule/);
+ assert.deepEqual(normalizeQbank({...qbank,proctored:false,proctorRules:[]}).proctorRules,[],'an unproctored Q bank may have none');
+ for(const bad of [['webcam'],'tab_hidden',[1]])assert.throws(()=>normalizeQbank({...qbank,proctorRules:bad}),/Proctoring rules must be some of/);
+});
+test('learners need a name and phone; employee ID, designation and email are optional and checked',()=>{
+ assert.deepEqual(normalizeLearner({name:'  Vemuri   Sai ',phone:9292655555}),{name:'Vemuri Sai',phone:'9292655555',employeeId:null,designation:'',email:''});
+ assert.deepEqual(normalizeLearner({name:'Asha',phone:'+91 98765-43210',employeeId:' VAI0296 ',designation:'Software Trainee',email:'asha@example.com'}),{name:'Asha',phone:'+919876543210',employeeId:'VAI0296',designation:'Software Trainee',email:'asha@example.com'});
+ for(const [change,message] of [[{name:'A'},/name of 2–100/],[{phone:'12'},/6–15 digits/],[{email:'not-an-email'},/valid email/],[{employeeId:'x'.repeat(51)},/Employee ID/],[{designation:'x'.repeat(101)},/Designation/]] as const)
+  assert.throws(()=>normalizeLearner({name:'Asha',phone:'9876543210',...change}),message);
 });

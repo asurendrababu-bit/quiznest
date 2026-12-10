@@ -9,7 +9,7 @@ export const duration=(ms:number)=>`${Math.floor(ms/60000)}m ${Math.floor(ms/100
 export const CLIENT_ID=eventId();
 export type ProctorRule={kind:string;outcome:'warning'|'locked'|'recorded';rule:string};
 export type Lock={reason:string;lockedAt:string;assessment?:string;automatic?:boolean};
-export type ProctorState={proctored:boolean;warningsAllowed:number;warningsUsed:number;shuffleOptions:boolean;lock:Lock|null;outcomes?:ProctorRule[];superseded?:boolean};
+export type ProctorState={proctored:boolean;warningsAllowed:number;warningsUsed:number;shuffleOptions:boolean;rules?:string[];lock:Lock|null;outcomes?:ProctorRule[];superseded?:boolean};
 type Options={proctored?:boolean;onProctor?:(p:ProctorState)=>void};
 
 export function useMonitoring(id:string,start:string,end:string,serverNow:string,initialMs:number,enabled:boolean,send:Send,{proctored=false,onProctor}:Options={}){
@@ -59,7 +59,11 @@ export function useMonitoring(id:string,start:string,end:string,serverNow:string
 export function MonitoringNotice({total,fullscreen,failed,proctor}:{total:number;fullscreen:boolean;failed:boolean;proctor?:ProctorState|null}){
  const [error,setError]=useState('');
  if(proctor?.proctored){const left=proctor.warningsAllowed-proctor.warningsUsed;
-  return <section className="monitoring-panel proctor-notice" aria-label="Assessment proctoring"><div><strong>Proctored assessment</strong><p className="small muted">Stay in fullscreen, in this tab, on one screen. {left>0?`${left} warning${left===1?'':'s'} left before your account locks.`:'Breaking a rule now locks your account.'} Off-screen time: <span data-testid="offscreen-time">{duration(total)}</span></p></div>{failed&&<p role="status" className="alert warning">Connection lost. Keep this page open: your answers and proctoring reports will be sent when you are back online.</p>}</section>;}
+  // Only the rules this Q bank turned on. Attempts from before rules could be chosen have every rule.
+  const has=(rule:string)=>!proctor.rules||proctor.rules.includes(rule);
+  const stay=[has('fullscreen_exit')&&'in fullscreen',has('tab_hidden')&&'in this tab',has('second_screen')&&'on one screen'].filter(Boolean).join(', ');
+  const breaks=!proctor.rules||proctor.rules.some(r=>r!=='block_copy'&&r!=='watermark');
+  return <section className="monitoring-panel proctor-notice" aria-label="Assessment proctoring"><div><strong>Proctored assessment</strong><p className="small muted">{stay&&`Stay ${stay}. `}{breaks&&(left>0?`${left} warning${left===1?'':'s'} left before your account locks. `:'Breaking a rule now locks your account. ')}Off-screen time: <span data-testid="offscreen-time">{duration(total)}</span></p></div>{failed&&<p role="status" className="alert warning">Connection lost. Keep this page open: your answers and proctoring reports will be sent when you are back online.</p>}</section>;}
  return <section className="monitoring-panel" aria-label="Assessment monitoring"><div><strong>Off-screen time: <span data-testid="offscreen-time">{duration(total)}</span></strong><p className="small muted">Time this tab was hidden. Fullscreen changes are logged separately for administrator review. These signals never automatically fail your test.</p></div>{!fullscreen&&<div className="alert warning" role="status"><strong>Fullscreen is off.</strong> Please return to fullscreen to continue focusing on your assessment. Your timer continues.<button className="secondary" onClick={()=>{setError('');void document.documentElement.requestFullscreen().catch(()=>setError('Fullscreen is unavailable or was declined. You can continue; this will be logged.'));}}>Enter fullscreen</button>{error&&<p>{error}</p>}</div>}{failed&&<p role="status" className="alert warning">Monitoring sync is pending. Retrying every 15 seconds. Keep this browser open until your answers and monitoring data are saved.</p>}</section>;
 }
 

@@ -1,6 +1,6 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import {unzipSync,strFromU8} from 'fflate';
-import {writeWorkbook,exportDisposition} from '../src/server/exporter.js';
-import {parseWorkbook} from '../src/server/importer.js';
+import {writeWorkbook,writeLearnerTemplate,exportDisposition} from '../src/server/exporter.js';
+import {parseWorkbook,parseLearnerWorkbook} from '../src/server/importer.js';
 import type {Question} from '../src/server/domain.js';
 const q=(sourceId:string,topic:string,text:string,options:string[],correctOptionId:string,explanation:string):Question=>({id:`id-${sourceId}`,sourceId,topic,text,options:'ABCD'.split('').map((id,i)=>({id,text:options[i]})),correctOptionId,explanation});
 const strip=(qs:Question[])=>qs.map(({id:_id,...rest})=>rest);
@@ -22,3 +22,4 @@ test('writes literal strings only, freezes headers, and drops XML-invalid contro
 test('an empty bank still produces a valid two-sheet template',()=>{const files=unzipSync(writeWorkbook([]));assert.match(strFromU8(files['xl/workbook.xml']),/Question Bank.*Instructor Key/);assert.match(strFromU8(files['xl/worksheets/sheet2.xml']),/Correct answer/);});
 test('download filename is header-safe with a UTF-8 variant',()=>{const value=exportDisposition('Café "QA"; DROP');assert.doesNotMatch(value.split('filename*=')[0],/[^\x20-\x7e]|"QA"/);assert.match(value,/filename\*=UTF-8''Caf%C3%A9/);});
 test('the supplied Docker bank survives an export and re-import unchanged',async()=>{const original=await parseWorkbook(fs.readFileSync('data/banks/Docker_MCQ_Question_Bank.xlsx'));assert.deepEqual(strip(await parseWorkbook(Buffer.from(writeWorkbook(original)))),strip(original));});
+test('the learner template has the upload\'s headers, and the upload reads it',async()=>{const bytes=writeLearnerTemplate();assert.match(strFromU8(unzipSync(bytes)['xl/worksheets/sheet1.xml']),/Full Name.*Phone/);await assert.rejects(parseLearnerWorkbook(Buffer.from(bytes)),/"Learners" has no learners/);});

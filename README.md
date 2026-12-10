@@ -33,7 +33,7 @@ Subjects hold questions; **Q banks** are the tests learners take. A Q bank picks
 1. Sign in as the administrator. Docker, AWS, and Playwright begin as empty subjects.
 2. Open **Subjects & questions** and select a subject.
 3. Preview its prepared bank or upload an `.xlsx` file, then confirm the import. You can also add questions one at a time in the **Questions** panel, with or without an import.
-4. Open **Students** and add a learner with their phone number (a country code is optional) and a temporary password of at least 4 characters.
+4. Open **Students** and add a learner with their phone number (a country code is optional) and a temporary password of at least 4 characters, or upload an Excel list of learners (see [Uploading learners](#uploading-learners)).
 5. Back on the subject, click **Create a Q bank from …** (or use **Q banks → + Create Q bank**). Set the time limit and questions per attempt, optionally how many come from each topic, and choose **All learners** or tick specific learners. Save.
 6. Share the learner's credentials securely. The learner changes their password at first sign-in, sees the Q banks open to them under **Your assessments**, and starts one.
 7. Review results under **Assessments**. **Allow retake** on the Students page grants one additional attempt at a Q bank while preserving previous results.
@@ -54,6 +54,12 @@ Workbooks use the following sheets and column names. Headers may appear in the f
 The key is joined by Question ID, scoped to the selected subject. Correct answer is A, B, C, or D. Questions may contain multiline code. Other sheets, including Selected Test, are ignored. Files must be `.xlsx`, at most 5 MB, with 1–5,000 questions. Formula cells are rejected. Required rows cannot be partial or have duplicate IDs/options.
 
 Imports are previewed before commit and committed atomically. Replacing an existing bank requires an explicit checkbox. Replaced questions leave the Q banks that used them (the preview warns first); add the new questions to those Q banks afterward. Existing attempts use snapshots and remain unchanged. Preview tokens expire after 20 minutes; concurrent subject changes require a fresh preview.
+
+## Uploading learners
+
+**Students → Upload learners** adds many learners from one `.xlsx` file. Any worksheet works if it has a **Full Name** column and a **Phone** column within its first 30 rows, so an HR export with a title row above the headers needs no reformatting. **Emp ID**, **Designation** and **Email** are optional and are shown with the learner. Other columns, such as S.no, are ignored. Column names are matched loosely: Name, Mobile, Employee ID and E-mail work too. **Download template** gives an empty sheet with these columns.
+
+The upload is previewed first. Each row is marked **New**, **Already added** (an existing account has its phone number or employee ID), or **Problem** (for example a missing phone, a one-letter name, an invalid email, or the same phone or employee ID as an earlier row). Only new rows are added; fix problem rows in the file and upload it again. Everyone added gets the same temporary password, **1234** unless you change it in the preview, and chooses their own password at first sign-in. Files must be at most 5 MB, with up to 1,000 learners. Employee IDs are unique, ignoring case.
 
 ## Q banks: the tests learners take
 
@@ -80,7 +86,9 @@ A deleted question leaves the Q banks that used it; a question moved to another 
 
 Each Q bank is proctored unless you untick **Proctored** in its editor. Q banks that existed before proctoring was added are proctored too. Attempts already in progress keep the rules they started with.
 
-Before starting a proctored assessment, the learner reads the rules and ticks **I understand these rules**. Starting puts the browser in fullscreen. Browsers that cannot go fullscreen (such as Safari on iPhone), and devices with a second screen connected (detected in Chrome and Edge), cannot start. During the attempt these break a rule:
+A proctored Q bank turns each rule on or off. All are on for new Q banks; **Select all** and **Clear all** help, and at least one must stay on. A rule that is off is never a rule break, and learners are only told about the rules that are on. Turning off **Leaving fullscreen** also lets learners start and answer without fullscreen; turning off **Split screen** or **Connecting a second screen** stops hiding the questions for those. With **Opening it in a second tab** off, a second tab still cannot show the questions while the first is open, but trying is not a rule break. The two protections, blocking copy/paste/print and the watermark, can be turned off too.
+
+Before starting a proctored assessment, the learner reads the rules and ticks **I understand these rules**. With **Leaving fullscreen** on, starting puts the browser in fullscreen, and browsers that cannot go fullscreen (such as Safari on iPhone) cannot start. With **Connecting a second screen** on, devices with a second screen connected (detected in Chrome and Edge) cannot start. With every rule on, these break a rule during the attempt:
 
 - Switching to another tab, or minimizing the browser.
 - Switching to another window or app for more than 3 seconds.
