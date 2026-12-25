@@ -74,6 +74,18 @@ Q banks reference the subject questions, so fixes made in a subject apply to new
 
 Upgrading from a version where subjects had their own assessment settings: each subject that was available, had saved topic quotas, or had attempts becomes a Q bank with the same name, time limit, length, and topic quotas over all of its questions. Subjects that were available become **All learners** Q banks. Their attempts and granted retakes move with them.
 
+## Administrator analytics
+
+Open **Analytics** to analyze saved, completed assessments. Submitted and expired attempts are included; in-progress attempts are excluded. There are no sample values in this page, and its API is restricted to administrators.
+
+- **Subject scores over time:** one line per subject, with daily, Monday-based weekly, or monthly UTC periods. Each point averages per-attempt percentages for that subject, giving each attempt equal weight. A single period shows points; missing periods remain gaps rather than zero scores. An expandable data table provides exact values and attempt counts.
+- **Topic accuracy:** lowest accuracy first, calculated as total correct answers divided by total questions presented in the topic. Unanswered questions remain in the denominator. Subjects with the same topic name stay separate.
+- **Learners × topics:** shows each learner's correct/total counts and accuracy, with no-data cells shown as a dash. Stripes mark fewer than five questions; the 60% and 80% colour bands are guides rather than pass/fail decisions. Search learners, page through the results, and select a cell to open its latest relevant assessment.
+
+Subject, Q bank, UTC completion dates, and first/latest/all-attempt filters apply to every view. The default is the latest completed attempt per learner and Q bank **within the active filters**, so retakes do not automatically receive extra weight. Counts show matching completed attempts separately from those included. Filters survive an assessment drill-down in the same browser tab. Group trends can reflect changes in learners or test difficulty; filter to comparable assessments when interpreting them.
+
+Analytics scores use saved question/answer snapshots, so editing or deleting a bank question does not regrade history. New snapshots retain subject and original-topic identifiers. Older records use reliable question links, migrated subject-test IDs, or explicit subject prefixes; unresolved records remain visible as **Unmapped historical**. This change does not require rewriting old assessments or a database migration. The analytics query reads finalized history independently of the assessment list's 1,000-row display limit.
+
 ## Editing questions manually
 
 The **Questions** tab under **Subjects & questions** lists the selected subject's bank with search and a topic filter. Administrators can add, edit, or delete one question at a time. Manual questions follow the import rules: a topic, question text, four distinct options, a correct answer of A–D, and an explanation. The Question ID is optional when adding; the next free number is assigned. IDs must be unique within the subject.
