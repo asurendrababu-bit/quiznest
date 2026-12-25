@@ -233,6 +233,8 @@ app.delete('/api/admin/questions/:id',async(req,res)=>{await transaction(async c
  const s=await lockSubject(c,current.subject_id);const removed=await c.query('DELETE FROM questions WHERE id=$1 AND subject_id=$2',[req.params.id,s.id]);
  demand(removed.rowCount,'Question not found.',404);await afterBankChange(c,s);
 });res.json({ok:true});});
+// An empty workbook in the layout the question import reads, so administrators can start a bank in Excel.
+app.get('/api/admin/questions/template',(_req,res)=>{const bytes=writeWorkbook([]);res.set({'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':'attachment; filename="QuizNest questions template.xlsx"','Content-Length':String(bytes.length)}).send(Buffer.from(bytes));});
 app.get('/api/admin/subjects/:id/export',async(req,res)=>{const {rows:[s]}=await pool.query('SELECT id,name FROM subjects WHERE id=$1',[req.params.id]);demand(s,'Subject not found.',404);
  const bytes=writeWorkbook(await subjectQuestions(s.id));
  res.set({'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':exportDisposition(s.name),'Content-Length':String(bytes.length)}).send(Buffer.from(bytes));

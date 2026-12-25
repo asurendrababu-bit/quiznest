@@ -188,7 +188,8 @@ td strong{font-weight:700;color:var(--text-primary)}
 .table-panel{overflow:auto}
 
 /* ── Subjects & questions ─────────────────────────────────────────────── */
-.subject-select{display:flex;gap:1.5rem;align-items:center;margin-bottom:1.3rem}
+.subject-select{display:flex;gap:1.5rem;align-items:flex-end;margin-bottom:1.3rem}
+.subject-qbank-button{margin-left:auto}
 .subject-select .field{width:320px;margin:0}
 .settings-grid{display:grid;grid-template-columns:1fr 1fr;align-items:start;gap:1.3rem}
 .section-title{display:flex;align-items:center;gap:.9rem;margin-bottom:1.5rem;color:var(--brand)}
@@ -204,8 +205,8 @@ td strong{font-weight:700;color:var(--text-primary)}
 .file-button:hover{background:var(--brand-light);transform:translateY(-1px);box-shadow:0 0 20px color-mix(in srgb,var(--brand) 18%,transparent),0 8px 22px var(--shadow-ambient)}
 .file-button input{position:absolute;inset:0;opacity:0;cursor:pointer;max-width:100%}
 .file-button:focus-within{outline:3px solid var(--brand-border);outline-offset:2px}
-.prepared-bank{margin-top:1.5rem;padding-top:1.2rem;border-top:1px solid var(--border)}
-.prepared-bank>span{color:var(--text-muted);font-size:.7rem;font-weight:700;letter-spacing:.12em;text-transform:uppercase}
+.prepared-bank{display:flex;align-items:center;gap:.7rem;flex-wrap:wrap;margin-top:1.3rem;padding-top:1.1rem;border-top:1px solid var(--border)}
+.prepared-bank>span{color:var(--text-muted);font-size:.85rem;font-weight:600}
 .inline{display:flex;gap:.65rem;margin-top:.6rem}
 .inline .tsel{flex:1;min-width:0}
 .inline button{flex:none;font-size:.85rem}
@@ -345,7 +346,6 @@ footer{display:flex;justify-content:space-between;padding:1.2rem 2.6rem;backgrou
 footer strong{color:var(--brand);font-weight:700}
 
 /* ── Question bank (manual add / edit / delete) ───────────────────────── */
-.question-bank{margin-top:1.3rem}
 .question-bank-head{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem;flex-wrap:wrap;margin-bottom:1.2rem}
 .question-bank-head .section-title{margin-bottom:0}
 .question-bank-actions{display:flex;gap:.65rem;flex-wrap:wrap}
@@ -464,14 +464,12 @@ dialog.wide{width:min(780px,calc(100% - 2rem))}
 .tsel-sheet .tsel-option-label{white-space:normal}
 .tsel-sheet .tsel-check{width:24px;height:24px;border-radius:50%;align-items:center;justify-content:center;background:var(--brand);color:var(--brand-contrast)}
 /* Subject page: what the subject holds and which Q banks use it. */
-.subject-usage{display:flex;flex-direction:column}
 .topic-summary{list-style:none;margin:0;padding:0;font-size:.88rem;max-height:300px;overflow-y:auto}
 .topic-summary li{display:flex;justify-content:space-between;gap:1rem;padding:.5rem 0;border-bottom:1px solid var(--border);color:var(--text-secondary)}
 .topic-summary strong{color:var(--text-primary)}
 .usage-note{margin:1.1rem 0}
 .usage-note strong{font-size:.9rem}
 .usage-note p{margin:.3rem 0 0}
-.subject-usage>button{margin-top:auto}
 /* Q bank editor: per-topic counts and the open-to-everyone switch. */
 .topic-quotas{margin:-.4rem 0 .4rem;padding:0 0 .2rem}
 .topic-quotas .quota-head{margin:.4rem 0 .2rem}
@@ -601,7 +599,7 @@ body.proctored-attempt main{-webkit-user-select:none;user-select:none}
  .section-head>button{font-size:.8rem;white-space:nowrap}
  .panel{padding:1.1rem;border-radius:18px}
  .toolbar{flex-wrap:wrap}.toolbar input{max-width:none}
- .subject-select{gap:.8rem;align-items:flex-start;flex-direction:column}.subject-select .field{width:100%}
+ .subject-select{gap:.8rem;align-items:stretch;flex-direction:column}.subject-select .field{width:100%}.subject-qbank-button{margin-left:0}
  .form-grid{gap:.7rem}
  .test-grid{grid-template-columns:1fr}.question-map{position:static}
  .question-numbers{grid-template-columns:repeat(10,1fr)}
@@ -625,7 +623,6 @@ body.proctored-attempt main{-webkit-user-select:none;user-select:none}
  dl{grid-template-columns:1fr 1.4fr}
  .question-top{font-size:.7rem}
  .badge{font-size:.66rem}
- .prepared-bank .inline{flex-wrap:wrap}
  .question-bank-actions{width:100%}.question-bank-actions>*{flex:1;font-size:.85rem;padding:.55rem .7rem}
  .question-toolbar .tsel{max-width:none}
  .question-table,.question-table tbody,.question-table td{display:block;width:100%}
@@ -642,3 +639,61 @@ body.proctored-attempt main{-webkit-user-select:none;user-select:none}
  .card-actions{flex-direction:column}
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important}button:hover:not(:disabled),.stat:hover,.subject-card:hover,.answer-option:hover{transform:none}}
+
+/* ── Tabs ─────────────────────────────────────────────────────────────── */
+[hidden]{display:none!important}
+.tabs{display:flex;gap:.3rem;padding:.3rem;margin:0 0 1.3rem;border:1px solid var(--border);border-radius:16px;background:var(--bg-elevated);overflow-x:auto;scrollbar-width:thin}
+.tabs .tab{flex:1 0 auto;min-height:40px;padding:.5rem 1rem;border-radius:12px;background:transparent;color:var(--text-secondary);font-size:.9rem;white-space:nowrap}
+.tabs .tab:hover:not(:disabled){background:color-mix(in srgb,var(--bg-surface) 65%,transparent);color:var(--text-primary);transform:none;box-shadow:none}
+.tabs .tab.active{background:var(--bg-surface);color:var(--brand);border-color:var(--border);box-shadow:0 1px 2px var(--shadow-ambient),0 4px 12px var(--shadow-ambient)}
+.tab-note{display:inline-flex;align-items:center;min-width:1.6rem;justify-content:center;padding:.05rem .5rem;border-radius:999px;font-size:.72rem;font-weight:700;background:var(--bg-chip);color:var(--text-muted)}
+.tab.active .tab-note{background:var(--brand-dim);color:var(--brand)}
+.tab-note.alert-note,.tab.active .tab-note.alert-note{background:color-mix(in srgb,var(--warning) 14%,transparent);color:var(--warning)}
+.qbank-editor .proctor-settings,.qbank-editor .qbank-questions{margin-top:0}
+.qbank-settings-grid{display:grid;grid-template-columns:1fr 1fr;gap:1.6rem;align-items:start}
+.qbank-settings-grid>div>.checkbox:first-child{margin-top:0}
+.text-button.inline-link{display:inline;padding:0;font-size:inherit;vertical-align:baseline;text-decoration:underline;text-underline-offset:2px}
+.text-button.inline-link:hover:not(:disabled){background:transparent}
+
+/* ── Monitoring report ────────────────────────────────────────────────── */
+.monitoring-report{margin:0 0 1.3rem}
+.monitoring-head{display:flex;align-items:baseline;justify-content:space-between;gap:1rem;flex-wrap:wrap}
+.monitor-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:.7rem;margin:1rem 0 .4rem}
+.monitor-stat{display:flex;flex-direction:column;gap:.2rem;padding:.8rem 1rem;border:1px solid var(--border);border-radius:14px;background:var(--bg-surface)}
+.monitor-stat span{font-size:.75rem;color:var(--text-muted);font-weight:600}
+.monitor-stat strong{font-size:1.35rem;line-height:1.2;font-variant-numeric:tabular-nums}
+.monitor-stat.flagged{border-color:color-mix(in srgb,var(--warning) 35%,transparent);background:color-mix(in srgb,var(--warning) 7%,var(--bg-surface))}
+.monitor-stat.flagged strong{color:var(--warning)}
+.event-log-section{margin-top:1rem}
+.event-log-section h3{font-size:.95rem;margin-bottom:.3rem}
+.event-log-tools{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;margin:.5rem 0}
+.event-log-tools .checkbox{margin:0}
+.event-log{max-height:420px;border:1px solid var(--border);border-radius:12px;background:var(--bg-surface)}
+.event-log thead th{position:sticky;top:0;z-index:1}
+.event-log tr.flagged td{background:color-mix(in srgb,var(--warning) 6%,transparent)}
+.event-log td{padding:.55rem 1rem;border-bottom:1px solid var(--border);font-variant-numeric:tabular-nums;white-space:nowrap}
+.event-log th{white-space:nowrap}
+
+/* ── Question import ──────────────────────────────────────────────────── */
+.upload-box.dragging{border-color:var(--brand);background:color-mix(in srgb,var(--brand) 9%,var(--bg-elevated))}
+.import-actions{display:flex;justify-content:center;align-items:center;gap:.6rem;flex-wrap:wrap}
+.import-actions .button-link{min-height:42px;font-size:.88rem}
+.import-note{margin:.7rem 0 0;text-align:center}
+details.prepared-bank{display:block}
+details.prepared-bank summary{cursor:pointer;color:var(--brand);font-weight:600;font-size:.88rem}
+details.prepared-bank .chip-row{margin-top:.7rem}
+.import-preview-actions{display:flex;gap:.6rem;flex-wrap:wrap;margin-top:.8rem}
+.import-layout{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:1.3rem;align-items:start}
+.format-sheet h3{font-size:.9rem}
+.format-sheet+.format-sheet{margin-top:1.1rem}
+.format-sheet .chip-row{margin-top:.5rem}
+.format-notes{margin:1.3rem 0 0;padding-left:1.1rem;color:var(--text-secondary);font-size:.85rem;display:grid;gap:.45rem}
+.topic-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));column-gap:2.2rem;max-height:none;overflow:visible}
+.subject-topics .usage-note{margin:1.4rem 0 0}
+.usage-note .chip-row{margin-top:.5rem}
+@media(max-width:1100px){.import-layout{grid-template-columns:1fr}}
+@media(max-width:760px){
+ .qbank-settings-grid{grid-template-columns:1fr;gap:0}
+ .tabs .tab{flex:0 0 auto;padding:.45rem .8rem;font-size:.84rem}
+ .monitor-stats{grid-template-columns:1fr 1fr}
+}
