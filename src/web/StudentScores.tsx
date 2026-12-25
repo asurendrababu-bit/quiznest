@@ -21,8 +21,14 @@ function Timeline({data,onSelect}:{data:AnalyticsData;onSelect:(r:Result)=>void}
  const left=44,right=20,top=16,height=300,bottom=52;
  const x=(s:string)=>left+(Date.parse(s)-min)/(max-min)*(width-left-right),y=(n:number)=>top+(100-n)/100*(height-top-bottom);
  const style=(id:string)=>{const index=Math.max(0,data.options.students.findIndex(s=>s.id===id));return {color:`var(--analytics-series-${index%6+1})`,dash:[undefined,'6 3','2 3','8 3 2 3'][Math.floor(index/6)%4]};};
- const tickCount=width<460?2:5,ticks=times.filter((_,i)=>i===0||i===times.length-1||i%Math.max(1,Math.ceil(times.length/tickCount))===0),sameDay=new Date(times[0]).toISOString().slice(0,10)===new Date(times.at(-1)!).toISOString().slice(0,10);
- const label=(t:number)=>new Date(t).toLocaleString(undefined,sameDay?{hour:'2-digit',minute:'2-digit',timeZone:'UTC'}:{month:'short',day:'numeric',year:'2-digit',timeZone:'UTC'});
+ const sameDay=new Date(times[0]).toISOString().slice(0,10)===new Date(times.at(-1)!).toISOString().slice(0,10);
+ const label=(t:number)=>new Date(t).toLocaleString(undefined,sameDay?{hour:'2-digit',minute:'2-digit',second:'2-digit',timeZone:'UTC'}:{month:'short',day:'numeric',year:'2-digit',timeZone:'UTC'});
+ // Several students can finish minutes apart. Label each date once and leave
+ // enough pixel space between ticks, while keeping every point's exact time.
+ const dates=new Set<string>(),candidates=times.filter(t=>{const key=label(t);if(dates.has(key))return false;dates.add(key);return true;}),ticks=[candidates[0]],last=candidates.at(-1)!;
+ const minGap=width<460?105:145,position=(t:number)=>x(new Date(t).toISOString());
+ for(const t of candidates.slice(1,-1))if(position(t)-position(ticks.at(-1)!)>=minGap&&position(last)-position(t)>=minGap)ticks.push(t);
+ if(last!==ticks[0]&&position(last)-position(ticks.at(-1)!)>=minGap)ticks.push(last);
  return <><div className="student-score-legend">{students.map(s=><span key={s.id}><svg aria-hidden="true" style={{width:22,height:12,color:style(s.id).color}}><line x1="0" y1="6" x2="22" y2="6" stroke="currentColor" strokeWidth="3" strokeDasharray={style(s.id).dash}/></svg>{s.name}{s.employeeId?` (${s.employeeId})`:''}</span>)}</div>
  <div ref={ref} className="student-score-plot"><svg viewBox={`0 0 ${width} ${height}`} style={{width:'100%',height}} role="img" aria-label="Student percentages by assessment completion time; each point is one assessment. Exact scores are in the assessment results table.">
   {[0,20,40,60,80,100].map(n=><g key={n}><line className="analytics-gridline" x1={left} y1={y(n)} x2={width-right} y2={y(n)}/><text className="analytics-tick" x={left-9} y={y(n)+4} textAnchor="end">{n}%</text></g>)}
