@@ -26,6 +26,9 @@ test('analytics API: real saved answers, access control, retakes, and historical
   sessions.push({cookie,csrf});cookie=admin.cookie;csrf=admin.csrf;
  }
  const first=(await call(`${query}&attempts=all`)).data;assert.equal(first.summary.includedAttempts,2);assert.equal(first.summary.total,6);assert.equal(first.summary.correct,4);
+ assert.deepEqual(first.results.map((r:any)=>r.score).sort((a:number,b:number)=>a-b),[33.33,100]);assert.equal(first.options.students.filter((s:any)=>users.some(u=>u.id===s.id)).length,2);
+ const one=(await call(`${query}&attempts=all&studentIds=${users[0].id}&subjectId=${docker.id}`)).data;assert.equal(one.results.length,1);assert.equal(one.results[0].score,50);assert.equal(one.results[0].total,2);assert.equal(one.summary.learners,1);assert.equal(one.learners.length,1);
+ const group=(await call(`${query}&attempts=all&studentIds=${users.map(u=>u.id).join(',')}`)).data;assert.equal(group.results.length,2);assert.equal((await call(`${query}&studentIds=bad`)).status,400);
  assert.equal(first.trend.find((p:any)=>p.subjectId===docker.id).score,75);assert.equal(first.trend.find((p:any)=>p.subjectId===aws.id).score,50);assert.equal(first.topics.length,2);
  assert.ok(!JSON.stringify(first).includes('correctOptionId'));assert.ok(!JSON.stringify(first).includes(question.explanation));
  assert.equal((await call(`${query}&subjectId=${docker.id}`)).data.summary.total,4);assert.equal((await call(`${query}&from=2026-02-30`)).status,400);assert.equal((await call(`${query}&attempts=best`)).status,400);
@@ -33,6 +36,7 @@ test('analytics API: real saved answers, access control, retakes, and historical
  cookie=sessions[0].cookie;csrf=sessions[0].csrf;const again=(await call(`/qbanks/${id}/start`,'POST',{})).data;for(const q of again.questions)await call(`/attempts/${again.id}/answer`,'PUT',{questionId:q.id,optionId:'A'});await call(`/attempts/${again.id}/submit`,'POST',{});
  cookie=admin.cookie;csrf=admin.csrf;
  assert.equal((await call(query)).data.summary.accuracy,100);assert.equal((await call(`${query}&attempts=first`)).data.summary.correct,4);assert.equal((await call(`${query}&attempts=all`)).data.summary.correct,7);
+ const timeline=(await call(`${query}&attempts=all&studentIds=${users[0].id}`)).data;assert.deepEqual(timeline.results.map((r:any)=>r.score),[33.33,100]);assert.equal(timeline.summary.includedAttempts,2);assert.ok(timeline.results.every((r:any)=>r.qbankId===id&&r.completedAt));
  // Current bank edits and deletions cannot alter snapshot-based historical analytics.
  assert.equal((await call(`/admin/questions/${d1.id}`,'PUT',{...question,text:question.text,correctOptionId:'B'})).status,200);
  assert.equal((await call(`/admin/questions/${a1.id}`,'DELETE',{})).status,200);

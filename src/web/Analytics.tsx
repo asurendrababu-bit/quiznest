@@ -1,10 +1,11 @@
 import {useEffect,useRef,useState} from 'react';
 import ThemedSelect from './ThemedSelect';
+import StudentScores,{StudentFilter} from './StudentScores';
 import type {AnalyticsData,AnalyticsFilters} from '../shared/analytics';
 import './analytics.css';
 
-const initial:AnalyticsFilters={from:'',to:'',subjectId:'',qbankId:'',attempts:'latest',bucket:'day'};
-function savedFilters():AnalyticsFilters{try{const saved=JSON.parse(sessionStorage.getItem('quiznest-analytics-filters')||'{}'),result={...initial};for(const key of Object.keys(initial) as (keyof AnalyticsFilters)[])if(typeof saved[key]==='string')Object.assign(result,{[key]:saved[key]});return result;}catch{return {...initial};}}
+const initial:AnalyticsFilters={from:'',to:'',subjectId:'',qbankId:'',studentIds:'',attempts:'all',bucket:'week'};
+function savedFilters():AnalyticsFilters{try{const saved=JSON.parse(sessionStorage.getItem('quiznest-analytics-filters-v2')||'{}'),result={...initial};for(const key of Object.keys(initial) as (keyof AnalyticsFilters)[])if(typeof saved[key]==='string')Object.assign(result,{[key]:saved[key]});return result;}catch{return {...initial};}}
 const percent=(n:number|null)=>n===null?'—':`${Number(n.toFixed(1))}%`;
 const shortDate=(value:string)=>new Date(`${value}T00:00:00Z`).toLocaleDateString(undefined,{month:'short',day:'numeric',year:'2-digit',timeZone:'UTC'});
 type Point=AnalyticsData['trend'][number];
@@ -58,18 +59,19 @@ function LearnerHeatmap({data,onOpenAttempt}:{data:AnalyticsData;onOpenAttempt:(
 }
 
 export default function Analytics({load,onOpenAttempt}:{load:(url:string)=>Promise<AnalyticsData>;onOpenAttempt:(id:string)=>void}){
- const [filters,setFilters]=useState<AnalyticsFilters>(savedFilters),[data,setData]=useState<AnalyticsData|null>(null),[options,setOptions]=useState<AnalyticsData['options']>({subjects:[],qbanks:[]}),[loading,setLoading]=useState(true),[error,setError]=useState(''),[refresh,setRefresh]=useState(0);
- useEffect(()=>{try{sessionStorage.setItem('quiznest-analytics-filters',JSON.stringify(filters));}catch{/* Filters still work when storage is unavailable. */}},[filters]);
+ const [filters,setFilters]=useState<AnalyticsFilters>(savedFilters),[data,setData]=useState<AnalyticsData|null>(null),[options,setOptions]=useState<AnalyticsData['options']>({subjects:[],qbanks:[],students:[]}),[loading,setLoading]=useState(true),[error,setError]=useState(''),[refresh,setRefresh]=useState(0);
+ useEffect(()=>{try{sessionStorage.setItem('quiznest-analytics-filters-v2',JSON.stringify(filters));}catch{/* Filters still work when storage is unavailable. */}},[filters]);
  useEffect(()=>{let current=true;setLoading(true);setError('');setData(null);const query=new URLSearchParams(filters);void load(`/admin/analytics?${query}`).then(d=>{if(current){setData(d);setOptions(d.options);}}).catch(e=>{if(current)setError(e.message||'Unable to load analytics.');}).finally(()=>{if(current)setLoading(false);});return()=>{current=false;};},[filters,refresh]);
  function update<K extends keyof AnalyticsFilters>(key:K,value:AnalyticsFilters[K]){setFilters(f=>({...f,[key]:value}));}
- return <div className="analytics-page"><div className="page-heading"><div><p className="eyebrow">UNDERSTAND PERFORMANCE</p><h1>Assessment analytics</h1><p className="muted">Subject trends, topic accuracy, and learning gaps from completed assessments.</p></div><button className="secondary" disabled={loading} onClick={()=>setRefresh(n=>n+1)}>Refresh analytics</button></div>
+ return <div className="analytics-page"><div className="page-heading"><div><p className="eyebrow">UNDERSTAND PERFORMANCE</p><h1>Assessment analytics</h1><p className="muted">Compare student percentages for a test or follow assessments over time.</p></div><button className="secondary" disabled={loading} onClick={()=>setRefresh(n=>n+1)}>Refresh analytics</button></div>
   <section className="panel analytics-filters" aria-label="Analytics filters">
    <label className="field"><span>Subject</span><ThemedSelect ariaLabel="Analytics subject" value={filters.subjectId} onChange={v=>update('subjectId',v)} options={[{value:'',label:'All subjects'},...options.subjects.map(s=>({value:s.id,label:s.name}))]}/></label>
    <label className="field"><span>Q bank</span><ThemedSelect ariaLabel="Analytics Q bank" value={filters.qbankId} onChange={v=>update('qbankId',v)} options={[{value:'',label:'All Q banks'},...options.qbanks.map(b=>({value:b.id,label:b.name}))]}/></label>
+   <div className="field"><span>Students</span><StudentFilter students={options.students} value={filters.studentIds} onChange={v=>update('studentIds',v)}/></div>
    <label className="field"><span>Completed from (UTC)</span><input aria-label="Analytics from date" type="date" value={filters.from} onChange={e=>update('from',e.target.value)}/></label>
    <label className="field"><span>Completed through (UTC)</span><input aria-label="Analytics to date" type="date" value={filters.to} onChange={e=>update('to',e.target.value)}/></label>
    <label className="field"><span>Attempts</span><ThemedSelect ariaLabel="Analytics attempts" value={filters.attempts} onChange={v=>update('attempts',v as AnalyticsFilters['attempts'])} options={[{value:'latest',label:'Latest per learner / Q bank'},{value:'first',label:'First per learner / Q bank'},{value:'all',label:'All completed attempts'}]}/></label>
-   <label className="field"><span>Trend interval</span><ThemedSelect ariaLabel="Analytics interval" value={filters.bucket} onChange={v=>update('bucket',v as AnalyticsFilters['bucket'])} options={[{value:'day',label:'Daily'},{value:'week',label:'Weekly'},{value:'month',label:'Monthly'}]}/></label>
+   <label className="field"><span>Subject average interval</span><ThemedSelect ariaLabel="Analytics interval" value={filters.bucket} onChange={v=>update('bucket',v as AnalyticsFilters['bucket'])} options={[{value:'day',label:'Daily'},{value:'week',label:'Weekly'},{value:'month',label:'Monthly'}]}/></label>
    <button className="text-button" onClick={()=>setFilters({...initial})}>Reset filters</button>
   </section>
   {loading&&<div className="panel analytics-loading" role="status">Loading assessment analytics…</div>}
@@ -77,7 +79,7 @@ export default function Analytics({load,onOpenAttempt}:{load:(url:string)=>Promi
   {data&&<><div className="analytics-summary"><div className="panel"><span>Included attempts</span><strong>{data.summary.includedAttempts}</strong><small>{data.summary.completedAttempts} completed attempts match the filters</small></div><div className="panel"><span>Learners</span><strong>{data.summary.learners}</strong><small>Distinct learners in the selected attempts</small></div><div className="panel"><span>Question accuracy</span><strong>{percent(data.summary.accuracy)}</strong><small>{data.summary.correct} correct / {data.summary.total} questions presented</small></div></div>
    <p className="small muted analytics-method">Submitted and expired attempts are included. In-progress attempts are excluded. First/latest selection is per learner and Q bank within the active filters.</p>
    {data.summary.unmappedQuestions>0&&<div className="alert warning" role="status">{data.summary.unmappedQuestions} historical question responses cannot be reliably linked to a subject. They are included under “Unmapped historical”.</div>}
-   {!data.summary.includedAttempts?<section className="panel empty"><h2>No completed assessments match these filters</h2><p>Adjust the filters or return after learners submit an assessment.</p></section>:<><SubjectLines data={data}/><TopicBars data={data}/><LearnerHeatmap data={data} onOpenAttempt={onOpenAttempt}/></>}
+   {!data.summary.includedAttempts?<section className="panel empty"><h2>No completed assessments match these filters</h2><p>Adjust the filters or return after learners submit an assessment.</p></section>:<><StudentScores data={data} onOpenAttempt={onOpenAttempt}/><SubjectLines data={data}/><TopicBars data={data}/><LearnerHeatmap data={data} onOpenAttempt={onOpenAttempt}/></>}
   </>}
  </div>;
 }

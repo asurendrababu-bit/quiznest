@@ -46,3 +46,14 @@ test('analytics includes history beyond the assessment list display limit',()=>{
  const rows=Array.from({length:1001},(_,i)=>attempt(`learner-${i}`,[q(`question-${i}`)],{[`question-${i}`]:'A'}));
  const data=build(rows);assert.equal(data.summary.includedAttempts,1001);assert.equal(data.summary.learners,1001);assert.equal(data.trend[0].attempts,1001);
 });
+
+test('student assessment results retain every exact score, timestamp and Q bank across a timeline',()=>{
+ const alex='44444444-4444-4444-8444-444444444444',priya='55555555-5555-4555-8555-555555555555';
+ const rows=[attempt('first',[q('d'),q('a',aws)],{d:'A'},{userId:alex,name:'Alex',submittedAt:'2026-12-01T11:30:00Z'}),attempt('second',[q('d2'),q('a2',aws)],{d2:'A',a2:'A'},{userId:alex,name:'Alex',submittedAt:'2026-12-08T11:30:00Z'}),attempt('third',[q('d3')],{},{userId:priya,name:'Priya',submittedAt:'2026-12-08T12:00:00Z',status:'expired'})];
+ const all=build(rows,{attempts:'all'});assert.equal(all.results.length,3);assert.deepEqual(all.results.map(r=>r.score),[50,100,0]);assert.equal(all.results[0].completedAt,'2026-12-01T11:30:00.000Z');assert.equal(all.results[0].qbankName,'Mixed assessment');assert.equal(all.results[0].subjects.length,2);assert.equal(all.results[2].status,'expired');
+ const single=build(rows,{attempts:'all',studentIds:alex,subjectId:docker});assert.equal(single.results.length,2);assert.deepEqual(single.results.map(r=>[r.score,r.total]),[[100,1],[100,1]]);assert.equal(single.summary.learners,1);assert.equal(single.learners.length,1);assert.equal(single.topics[0].total,2);assert.equal(single.options.students.length,2);
+ const group=build(rows,{attempts:'all',studentIds:`${alex},${priya}`});assert.equal(group.results.length,3);assert.equal(group.summary.learners,2);
+ assert.equal(build(rows,{studentIds:alex}).results.length,1);assert.equal(build(rows,{studentIds:bank}).results.length,0);assert.equal(build(rows,{studentIds:alex,from:'2026-12-08'}).results[0].id,'second');
+ assert.equal(analyticsFilters({studentIds:`${alex},${alex}`}).studentIds,alex);
+ for(const studentIds of ['bad',`${alex},`,[alex],Array(501).fill(alex).join(',')])assert.throws(()=>analyticsFilters({studentIds}));
+});
