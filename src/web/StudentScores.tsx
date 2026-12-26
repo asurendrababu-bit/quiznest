@@ -9,7 +9,39 @@ type Result=AnalyticsData['results'][number];
 export function StudentFilter({students,value,onChange}:{students:AnalyticsData['options']['students'];value:string;onChange:(ids:string)=>void}){
  const [search,setSearch]=useState('');const chosen=new Set(value?value.split(','):[]);
  const matching=students.filter(s=>`${s.name} ${s.employeeId||''}`.toLocaleLowerCase().includes(search.toLocaleLowerCase()));
- return <details className="analytics-student-filter"><summary aria-label="Choose analytics students">{chosen.size?`${chosen.size} student${chosen.size===1?'':'s'} selected`:'All students'}</summary><div className="analytics-student-picker"><input type="search" aria-label="Find students to include" placeholder="Search name or employee ID" value={search} onChange={e=>setSearch(e.target.value)}/><button type="button" className="text-button" onClick={()=>onChange('')}>Include all students</button><div className="analytics-student-options">{matching.map(s=><label key={s.id}><input type="checkbox" aria-label={`Include ${s.name}${s.employeeId?` (${s.employeeId})`:''}`} checked={chosen.has(s.id)} onChange={e=>{const next=new Set(chosen);if(e.target.checked)next.add(s.id);else next.delete(s.id);onChange([...next].join(','));}}/><span>{s.name}{s.employeeId&&<small>{s.employeeId}</small>}</span></label>)}{!matching.length&&<p className="small muted">No students with completed assessments match.</p>}</div><p className="small muted">Select one student or a group. No selection includes everyone.</p></div></details>;
+ const dialog=useRef<HTMLDialogElement>(null);
+ const searchInput=useRef<HTMLInputElement>(null);
+ const summary=chosen.size?`${chosen.size} student${chosen.size===1?'':'s'} selected`:'All students';
+ const close=()=>dialog.current?.close();
+ return <>
+  <div className="tsel">
+   <button type="button" className="tsel-trigger" aria-label="Choose analytics students" aria-haspopup="dialog"
+    onClick={()=>{dialog.current?.showModal();searchInput.current?.focus();}}>
+    <span className="tsel-value">{summary}</span>
+    <svg className="tsel-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+   </button>
+  </div>
+  <dialog ref={dialog} className="analytics-student-picker" aria-label="Choose students" onClose={()=>setSearch('')}>
+   <div className="modal-head"><h2>Choose students</h2><button type="button" className="icon-button" aria-label="Close dialog" onClick={close}>×</button></div>
+   <input ref={searchInput} type="search" aria-label="Find students to include" placeholder="Search name or employee ID" value={search} onChange={e=>setSearch(e.target.value)}/>
+   <div className="student-picker-summary">
+    <span aria-live="polite">{summary}</span>
+    <button type="button" className="text-button" disabled={!chosen.size} onClick={()=>onChange('')}>Include all students</button>
+   </div>
+   <div className="analytics-student-options">
+    {matching.map(s=><label key={s.id}>
+     <input type="checkbox" aria-label={`Include ${s.name}${s.employeeId?` (${s.employeeId})`:''}`} checked={chosen.has(s.id)} onChange={e=>{
+      const next=new Set(chosen);
+      if(e.target.checked)next.add(s.id);else next.delete(s.id);
+      onChange([...next].join(','));
+     }}/>
+     <span>{s.name}{s.employeeId&&<small>{s.employeeId}</small>}</span>
+    </label>)}
+    {!matching.length&&<p className="small muted">{students.length?'No students match your search.':'No students have completed assessments.'}</p>}
+   </div>
+   <div className="student-picker-footer"><p className="small muted">No selection includes everyone.</p><button type="button" onClick={close}>Done</button></div>
+  </dialog>
+ </>;
 }
 
 function Timeline({data,onSelect}:{data:AnalyticsData;onSelect:(r:Result)=>void}){
