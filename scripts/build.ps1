@@ -1,6 +1,9 @@
 param([string]$ReleaseFile = '')
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
+# The CI runner must own these directories; the stamping container writes files
+# inside them, and subsequent host-side artifact packaging creates subfolders.
+New-Item -ItemType Directory -Force -Path .local,.build | Out-Null
 $previousMetadata = $env:RELEASE_METADATA_FILE
 $previousVersion = $env:RELEASE_VERSION
 $previousCommit = $env:SOURCE_COMMIT
