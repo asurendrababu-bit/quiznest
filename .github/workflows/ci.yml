@@ -2,6 +2,7 @@ name: QuizNest checks
 on: [push, pull_request]
 permissions:
   contents: read
+  actions: read
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -11,7 +12,9 @@ jobs:
       - name: Validate GitHub Actions workflows
         run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.11 -color
       - name: Test deployment migration gate without Azure
-        run: docker run --rm -v "$PWD:/app" -w /app node:22-bookworm-slim bash tests/deployment.test.sh
+        run: |
+          docker run --rm -v "$PWD:/app" -w /app node:22-bookworm-slim bash tests/deployment.test.sh
+          docker run --rm -v "$PWD:/app" -w /app node:22-bookworm-slim bash tests/publish-release.test.sh
       - name: Build and check migration image
         run: |
           docker build -f Dockerfile.flyway -t quiznest-migrate:check .
@@ -23,13 +26,43 @@ jobs:
       - name: Validate Compose configuration
         run: docker compose --env-file .env -f compose.quiznest.yaml config --quiet
       - name: Build containers and stamp release
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: pwsh
-        run: ./scripts/build.ps1 -BuildNumber (1000 + ${{ github.run_number }})
+        run: |
+          $env:CI_BUILD_AT = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID" --jq .created_at
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./scripts/build.ps1
       - name: Occupy the normal database port to verify QA isolation
         run: docker compose --env-file .env -f compose.quiznest.yaml up -d --wait db
       - name: Unit, integration, and browser tests
         shell: pwsh
         run: ./scripts/test.ps1 -Integration -Browser
+      - name: Retain assigned release metadata
+        uses: actions/upload-artifact@v4
+        with:
+          name: quiznest-metadata
+          path: .build/*.json
+          include-hidden-files: true
+          overwrite: true
+          retention-days: 90
+      - name: Package tested production images
+        run: |
+          set -euo pipefail
+          version=$(jq -r .version .build/release.json)
+          docker build -f Dockerfile.flyway --label "org.opencontainers.image.version=$version" --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "quiznest-migrate:$version" .
+          mkdir -p .local/release-images
+          docker save "quiznest-app:$version" "quiznest-migrate:$version" | gzip > .local/release-images/images.tar.gz
+      - name: Retain tested production images
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: quiznest-images
+          path: .local/release-images/images.tar.gz
+          include-hidden-files: true
+          overwrite: true
+          compression-level: 0
+          retention-days: 30
       - name: Retain browser evidence
         if: failure()
         uses: actions/upload-artifact@v4

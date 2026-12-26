@@ -1,0 +1,9 @@
+{
+  "version": "1.0.0-1015",
+  "buildNumber": 1015,
+  "buildAt": "2026-12-25T17:28:46.592Z",
+  "sourceCommit": "5e04f59eced067d38e757bc929652cf8850875df",
+  "ciBaselineRun": 57,
+  "ciBaselineBuild": 1015,
+  "releaseInfoUrl": "https://quiznest-app.ambitiouswave-2d4c2934.eastus2.azurecontainerapps.io/info"
+}

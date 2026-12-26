@@ -1,15 +1,12 @@
 # Azure deployment
 
-The application image includes both `src/web` and `src/server`. The migration image includes Flyway and `db/migrations`. Build both from the repository root:
+The application image includes both `src/web` and `src/server`. The migration image includes Flyway and `db/migrations`. CI builds release images. For local development, rebuild from the repository root using existing release metadata:
 
 ```powershell
-# Stamp UI/API release metadata first; the number must exceed the local counter.
-docker compose --env-file .env -f compose.quiznest.yaml --profile tools run --rm tools "node scripts/version.mjs"
-docker build --target runtime -t quiznest-app:local .
-docker build -f Dockerfile.flyway -t quiznest-migrate:local .
+./scripts/build.ps1
 ```
 
-`Dockerfile.flyway` defaults to `flyway migrate`. It contains no database credentials. Connection settings and secret references are supplied to its Azure Container Apps Job at runtime. The workflow builds both images from the same tested commit and tags them with the same release version. Production does not run a PostgreSQL container or use the local Compose port 25432.
+`Dockerfile.flyway` defaults to `flyway migrate`. It contains no database credentials. Connection settings and secret references are supplied to its Azure Container Apps Job at runtime. CI packages both tested images with one assigned release version. Deployment consumes those artifacts. Production does not run a PostgreSQL container or use the local Compose port 25432.
 
 ## One-time Azure preparation
 
@@ -78,16 +75,18 @@ Finally set the **repository variable** `AZURE_DEPLOY_ENABLED=true`. This opt-in
 
 1. Require the current main commit, successful CI, and configured resource names.
 2. Authenticate using Azure Login with OIDC.
-3. Generate shared UI/API version and UTC timestamp, build and push `quiznest-app:<version>` and `quiznest-migrate:<version>` to ACR.
+3. Download **quiznest-metadata** and **quiznest-images** from the successful push CI run for that exact commit. Validate the source commit, CI run identity, version and timestamp. Load the image archive, verify embedded UI/API metadata and migration image labels, then publish `quiznest-app:<version>` and `quiznest-migrate:<version>` to ACR. Deployment never rebuilds or increments the version.
 4. Update the migration job image, start it, and poll **that execution's** status. Failure or timeout stops the release before app deployment.
 5. Update the app image with a unique revision suffix. Preserve runtime environment variables and secrets.
 6. Wait for revision health, then check the public `/health`, `/info`, `/ui-info`, and `/` endpoints. Metadata must match the published release.
 
-Production releases are serialized and are not automatically canceled while migrating. Published releases use a sequential build number starting at **1001**, for example `1.0.0-1005`, then `1.0.0-1006`. Before building, the workflow reads tags from both `quiznest-app` and `quiznest-migrate` in ACR and increments the highest regular build number. UI metadata, API metadata, both image tags, and OCI version labels share that release version. The commit SHA is stored separately in the OCI revision label and release summary.
+Production releases are serialized and are not automatically canceled while migrating. **GitHub CI is the sole allocator.** `release.json` freezes workflow run **57** at baseline build **1015**. The build is `1015 + (github.run_number - 57)`, so the next CI run is **1.0.0-1016**. The semantic version comes from `package.json`. Each push/PR CI run reserves one build number; failed runs can leave gaps. Retrying a run uses the same build number and the run's original `created_at` timestamp. Preserve the existing `ci.yml` workflow identity and numbering baseline; recreating the workflow requires a deliberate numbering migration. Invalid or pre-baseline run numbers fail closed.
 
-The sequence survives fresh runners, re-runs, and semantic-version changes. If only one image was published before a failure, its number is still counted, so the retry does not overwrite it. A failure before either image is published can reuse its unpublished number. Registry query failures stop the build rather than resetting the counter. Keep the newest sequential release tag when cleaning old images; the registry tags are the persistent counter. Historical run-ID-derived tags (ten or more digits in the build number) and commit-SHA tags remain available for rollback but are excluded from the corrected sequence. If no sequential tags exist yet, the first corrected release is `1.0.0-1001`.
+The sequence survives fresh runners and semantic-version changes without registry counters or local mutable files. UI/API metadata includes the CI run ID, run number and source commit. Azure validates the artifact identities before publishing. A retry verifies and reuses existing tags instead of overwriting them. Registry query failures stop promotion. The legacy registry-based allocator is retired.
 
-Do not rebuild/reuse a published release tag for different contents. Re-running an older workflow is not a rollback mechanism: the current-main check rejects older commits. CI validation builds use their own workflow run number, and local builds use their persisted `.local/build-number`; neither advances the production sequence until images are published through this workflow.
+Metadata artifacts are retained for 90 days and main-push image archives for 30 days. If artifacts expired, rerun the successful main CI run to recreate them with its same version/time, then retry deployment. Do not rebuild images in the deployment workflow. Local `build.ps1` reads the published stamp or an explicit `-ReleaseFile`, retaining saved metadata/baseline 1015 offline. It never increments. Local rebuilds may contain development edits and are not promoted as official releases. The one-time alignment to 1015 reuses the existing reviewed app image; subsequent production releases must use CI artifacts.
+
+Do not rebuild/reuse a published release tag for different contents. Re-running an older workflow is not a rollback mechanism: the current-main check rejects older commits. CI assigns versions to validation builds as well as main builds, but only a successful current-main push can deploy. Local builds reuse metadata and never modify the sequence.
 
 The smoke checks require the app's HTTPS ingress to be reachable from the GitHub runner. If app ingress or ACR is private, use a suitably networked runner and adjust `runs-on` before enabling deployment.
 

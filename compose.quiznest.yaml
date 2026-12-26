@@ -36,7 +36,12 @@ services:
       db: {condition: service_healthy}
   app:
     image: quiznest-app:local
-    build: {context: ., target: runtime}
+    build:
+      context: .
+      target: runtime
+      args:
+        RELEASE_VERSION: ${RELEASE_VERSION:-local-development}
+        SOURCE_COMMIT: ${SOURCE_COMMIT:-local-development}
     networks:
       default:
         aliases: [quiznest-app]
