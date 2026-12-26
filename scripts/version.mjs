@@ -1,14 +1,18 @@
 import fs from 'node:fs';
+import {ciRelease,validateRelease} from './release.mjs';
 fs.mkdirSync('.local',{recursive:true});fs.mkdirSync('.build',{recursive:true});
 const lock=fs.openSync('.local/build.lock','wx');
-try {
- const supplied=process.argv[2]||process.env.BUILD_NUMBER;
- const previous=fs.existsSync('.local/build-number')?Number(fs.readFileSync('.local/build-number','utf8')):1000;
- const number=supplied?Number(supplied):previous+1;
- if(!Number.isSafeInteger(number)||number<1001||number<=previous)throw Error('Build number must be >=1001 and greater than the previous build.');
- const base=JSON.parse(fs.readFileSync('package.json','utf8')).version;
- if(!/^\d+\.\d+\.\d+$/.test(base))throw Error('Package version must be major.minor.patch');
- const release={version:`${base}-${number}`,buildNumber:number,buildAt:new Date().toISOString()};
+try{
+ if(process.argv.length>2)throw Error('Build-number overrides are retired. Only GitHub CI allocates numbers.');
+ const baseline=JSON.parse(fs.readFileSync('release.json','utf8')),base=JSON.parse(fs.readFileSync('package.json','utf8')).version;
+ let release;
+ if(process.env.GITHUB_ACTIONS==='true')release=ciRelease(baseline,base,process.env);
+ else{
+  const file=process.env.RELEASE_METADATA_FILE||['.build/release.json','.build/api.json','release.json'].find(p=>fs.existsSync(p));
+  release=validateRelease(JSON.parse(fs.readFileSync(file,'utf8')));
+  if(release.version.slice(0,release.version.lastIndexOf('-'))!==base)throw Error('The release semantic version does not match package.json. Obtain its CI metadata first.');
+ }
+ fs.writeFileSync('.build/release.json',JSON.stringify(release,null,2));
  for(const component of ['ui','api'])fs.writeFileSync(`.build/${component}.json`,JSON.stringify({...release,component:`quiznest-${component}`},null,2));
- fs.writeFileSync('.local/build-number',String(number));console.log(`Allocated QuizNest ${release.version} (${release.buildAt})`);
-} finally {fs.closeSync(lock);fs.unlinkSync('.local/build.lock');}
+ console.log(`${process.env.GITHUB_ACTIONS==='true'?'CI assigned':'Reusing'} QuizNest ${release.version} (${release.buildAt})`);
+}finally{fs.closeSync(lock);fs.unlinkSync('.local/build.lock');}

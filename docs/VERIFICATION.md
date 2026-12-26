@@ -22,7 +22,7 @@ Build timestamp: `2026-12-09T11:50:59.979Z`
 | Component information | UI and API report the same release and UTC timestamp, with distinct component names. |
 | UI HTML caching | HTML returns `Cache-Control: no-cache` for fresh release loading. |
 | Production dependency audit | No reported production dependency vulnerabilities at verification time. |
-| Secret/build artifact exclusion | `.env`, build metadata, the local counter, and preview evidence are ignored by Git. |
+| Secret/build artifact exclusion | `.env`, generated build metadata, retired local counter files, and preview evidence are ignored by Git. The committed `release.json` contains only the public 1015 baseline and CI numbering configuration. |
 
 ## Unit test coverage
 

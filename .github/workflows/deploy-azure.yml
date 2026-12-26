@@ -54,8 +54,9 @@ jobs:
           [[ "$DEPLOY_SHA" == "$latest" ]] || { echo 'This commit is no longer current main.'; exit 1; }
           # Match the exact tested SHA and successful conclusion locally. GitHub's
           # status=completed API filter can omit successful runs.
-          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$DEPLOY_SHA&event=push" | jq --arg sha "$DEPLOY_SHA" '[.workflow_runs[] | select(.head_sha == $sha and .head_branch == "main" and .status == "completed" and .conclusion == "success")] | length')
-          (( passed > 0 )) || { echo 'Successful push CI checks are required for this commit.'; exit 1; }
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$DEPLOY_SHA&event=push" | jq --arg sha "$DEPLOY_SHA" '[.workflow_runs[] | select(.head_sha == $sha and .head_branch == "main" and .status == "completed" and .conclusion == "success")][0].id // empty')
+          [[ "$passed" =~ ^[0-9]+$ ]] || { echo 'Successful push CI checks are required for this commit.'; exit 1; }
+          echo "CI_RUN_ID=$passed" >> "$GITHUB_ENV"
           for key in AZURE_RESOURCE_GROUP ACR_NAME CONTAINER_APP_NAME MIGRATION_JOB_NAME; do
             [[ -n "${!key}" ]] || { echo "Missing production variable: $key"; exit 1; }
           done
@@ -67,36 +68,11 @@ jobs:
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
-      - name: Stamp release and build both images
+      - name: Load and publish the tested CI release
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
-        run: |
-          set -euo pipefail
-          # The registry persists the published release sequence across fresh runners,
-          # retries, and semantic-version changes. This workflow is serialized above.
-          mkdir -p .local
-          az acr repository list --name "$ACR_NAME" --output json > .local/acr-repositories.json
-          jq -e 'type == "array" and all(.[]; type == "string")' .local/acr-repositories.json >/dev/null
-          for repository in quiznest-app quiznest-migrate; do
-            if jq -e --arg repository "$repository" 'index($repository) != null' .local/acr-repositories.json >/dev/null; then
-              az acr repository show-tags --name "$ACR_NAME" --repository "$repository" --output json > ".local/$repository-tags.json"
-            else
-              echo '[]' > ".local/$repository-tags.json"
-            fi
-          done
-          build_number=$(docker run --rm -v "$PWD:/app" -w /app node:22-bookworm-slim node scripts/next-release-build.mjs .local/quiznest-app-tags.json .local/quiznest-migrate-tags.json)
-          docker run --rm -v "$PWD:/app" -w /app node:22-bookworm-slim node scripts/version.mjs "$build_number"
-          version=$(jq -r .version .build/api.json)
-          registry=$(az acr show --name "$ACR_NAME" --query loginServer -o tsv)
-          {
-            echo "RELEASE_VERSION=$version"
-            echo "APP_IMAGE=$registry/quiznest-app:$version"
-            echo "MIGRATION_IMAGE=$registry/quiznest-migrate:$version"
-          } >> "$GITHUB_ENV"
-          docker build --target runtime --label "org.opencontainers.image.version=$version" --label "org.opencontainers.image.revision=$DEPLOY_SHA" -t "$registry/quiznest-app:$version" .
-          docker build -f Dockerfile.flyway --label "org.opencontainers.image.version=$version" --label "org.opencontainers.image.revision=$DEPLOY_SHA" -t "$registry/quiznest-migrate:$version" .
-          az acr login --name "$ACR_NAME"
-          docker push "$registry/quiznest-app:$version"
-          docker push "$registry/quiznest-migrate:$version"
+        run: bash scripts/publish-ci-release.sh
 
       - name: Run Flyway, deploy, and verify the release
         shell: bash
