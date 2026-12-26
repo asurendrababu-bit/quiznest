@@ -15,7 +15,7 @@ export function ciRelease(baseline,base,env){
  const buildNumber=baseline.ciBaselineBuild+run-baseline.ciBaselineRun;
  if(!/^\d+\.\d+\.\d+$/.test(base))throw Error('Invalid package semantic version.');
  if(!env.GITHUB_SHA||!env.GITHUB_RUN_ID||!env.CI_BUILD_AT)throw Error('CI commit, run ID and original run timestamp are required.');
- return validateRelease({version:`${base}-${buildNumber}`,buildNumber,buildAt:env.CI_BUILD_AT,sourceCommit:env.GITHUB_SHA,ciRunId:env.GITHUB_RUN_ID,ciRunNumber:run});
+ return validateRelease({version:`${base}-${buildNumber}`,buildNumber,buildAt:new Date(env.CI_BUILD_AT).toISOString(),sourceCommit:env.GITHUB_SHA,ciRunId:env.GITHUB_RUN_ID,ciRunNumber:run});
 }
 
 export function verifyCiRelease(value,baseline,base,sha,runId){

@@ -10,6 +10,7 @@ const env={GITHUB_ACTIONS:'true',GITHUB_WORKFLOW:'QuizNest checks',GITHUB_RUN_NU
 
 test('only CI allocates: run 58 gets 1016, run 59 gets 1017 and retries reuse the number/time',()=>{
  const first=ciRelease(baseline,'1.0.0',env);assert.equal(first.version,'1.0.0-1016');assert.deepEqual(ciRelease(baseline,'1.0.0',{...env,GITHUB_RUN_ATTEMPT:'2'}),first);
+ assert.equal(first.buildAt,'2026-12-26T18:00:00.000Z');assert.equal(new Date(first.buildAt).toISOString(),first.buildAt);
  assert.equal(ciRelease(baseline,'1.0.0',{...env,GITHUB_RUN_NUMBER:'59'}).version,'1.0.0-1017');assert.equal(ciRelease(baseline,'1.1.0',{...env,GITHUB_RUN_NUMBER:'60'}).version,'1.1.0-1018');
  for(const bad of [{GITHUB_ACTIONS:''},{GITHUB_WORKFLOW:'Deploy QuizNest to Azure'},{GITHUB_RUN_NUMBER:'57'},{GITHUB_RUN_NUMBER:'NaN'},{GITHUB_SHA:''},{CI_BUILD_AT:''},{GITHUB_RUN_ID:''}])assert.throws(()=>ciRelease(baseline,'1.0.0',{...env,...bad}));
 });
