@@ -74,6 +74,19 @@ Q banks reference the subject questions, so fixes made in a subject apply to new
 
 Upgrading from a version where subjects had their own assessment settings: each subject that was available, had saved topic quotas, or had attempts becomes a Q bank with the same name, time limit, length, and topic quotas over all of its questions. Subjects that were available become **All learners** Q banks. Their attempts and granted retakes move with them.
 
+## Administrator analytics
+
+Open **Analytics** for two focused views of actual completed assessments. The API is restricted to administrators; in-progress attempts and sample values are excluded.
+
+- **Test results** opens by default. Choose one subject, then optionally a Q bank for a single test. The student/topic heatmap includes an Overall column for the selected subject. Select a score for correct/total counts, the latest relevant assessment review, or **Track student progress**. The default is the latest attempt per student and Q bank within the selected dates. Without a Q bank filter, overall accuracy pools that subject's presented questions across included Q banks; it is not a mean of test percentages. Topic summaries and the exact results table are collapsed until needed.
+- **Progress over time** shows one line per student, with one point per completed assessment at its actual UTC completion timestamp. All attempts are included by default. A subject filter recalculates percentages using only that subject's saved questions; otherwise percentages cover the entire assessment. Successive observations connect even across weeks without tests. A student with one result has one point. Select a point to review the assessment; expand the results table for exact scores, sorting and pagination. Different tests can have different difficulty.
+
+Each tab remembers its own subject, Q bank, student/group/all-student, UTC completion-date, and first/latest/all-attempt filters in the current browser tab, including after returning from review. Dates and attempt choices live under **More filters**. Three compact counts show students, included assessments and Correct answers (%) — correct answers divided by questions presented. The old subject-average chart and comparison bars are removed from the page.
+
+Heatmap cells show correct/total counts and accuracy. Missing topic exposure is a dash, unanswered questions remain in the denominator, and stripes mark fewer than five questions. Colour bands below 60%, 60–79% and 80–100% are guides, not grading rules. The results table uses the same active filters.
+
+Scores use saved question/answer snapshots, so editing or deleting a question does not regrade history. New snapshots retain subject and original-topic identifiers. Older records use reliable question links, migrated subject-test IDs, or explicit subject prefixes; unresolved history remains **Unmapped historical**. No database migration or historical rewrite is required. Analytics reads finalized history independently of the assessment list's 1,000-row display limit.
+
 ## Editing questions manually
 
 The **Questions** tab under **Subjects & questions** lists the selected subject's bank with search and a topic filter. Administrators can add, edit, or delete one question at a time. Manual questions follow the import rules: a topic, question text, four distinct options, a correct answer of A–D, and an explanation. The Question ID is optional when adding; the next free number is assigned. IDs must be unique within the subject.

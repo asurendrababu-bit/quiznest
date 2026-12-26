@@ -3,6 +3,7 @@ import {useMonitoring,useMonitoringSummary,monitorCounts,MonitoringNotice,Monito
 import {useProctorGuards,LockedGate,BusyGate,FullscreenGate,ScreenGate,SplitGate,WarningDialog,Watermark,screenExtended,fullscreenSupported,ALL_RULES,BREAK_RULES,PROTECTIONS,RULE_TEXT,rulesOf,type RuleKey} from './Proctoring';
 import {useTheme} from './theme';
 import ThemedSelect from './ThemedSelect';
+import Analytics from './Analytics';
 type User={id:string;name:string;phone:string;role:'admin'|'student';mustChangePassword:boolean};
 type Subject={id:string;name:string;description:string;revision:number;topic_available:Record<string,number>;bank_count:number;qbank_names:string[]};
 /** A Q bank as a learner sees it: an assessment they can take. */
@@ -38,7 +39,7 @@ export default function App(){
  if(loading)return <div className="loading"><Logo/><p>Opening your workspace…</p></div>;
  if(!user)return <Login login={login} version={info?.version}/>;
  if(user.mustChangePassword)return <PasswordChange onDone={async()=>{const d=await api('/me');setUser(d.user);await refresh(d.user);}} logout={logout}/>;
- const admin=user.role==='admin';const navItems=admin?[['overview','grid','Overview'],['subjects','book','Subjects & questions'],['qbanks','layers','Q banks'],['students','people','Students'],['assessments','chart','Assessments'],['live','eye','Live proctoring'],['info','info','App information']]:[['overview','layers','My assessments'],['info','info','App information']];
+ const admin=user.role==='admin';const navItems=admin?[['overview','grid','Overview'],['subjects','book','Subjects & questions'],['qbanks','layers','Q banks'],['students','people','Students'],['assessments','chart','Assessments'],['analytics','chart','Analytics'],['live','eye','Live proctoring'],['info','info','App information']]:[['overview','layers','My assessments'],['info','info','App information']];
  const chooseAssessment=(s:Assessment)=>{const active=s.attempts?.find(a=>a.status==='in_progress');if(active)void openAttempt(active.id);else setStartSubject(s);};
  const completed=assessments.filter(a=>a.status!=='in_progress'),average=completed.length?Math.round(completed.reduce((n,a)=>n+a.result.percentage,0)/completed.length):null;
  return <div className="shell"><aside className="sidebar"><Logo/><p className="nav-label">{admin?'ADMIN WORKSPACE':'YOUR LEARNING SPACE'}</p><nav aria-label="Main navigation">{navItems.map(([id,icon,label])=><button key={id} className={nav===id&&!attempt?'nav-item selected':'nav-item'} onClick={()=>{setNav(id);setAttempt(null);setError('');setQbankSeed(null);void refresh();}}><Icon name={icon}/>{label}</button>)}</nav><div className="sidebar-bottom"><span className="version">{info?.version||'Build information unavailable'}</span><p>One assessment. A clearer picture.</p></div></aside>
@@ -49,6 +50,7 @@ export default function App(){
  {nav==='subjects'&&<Subjects subjects={subjects} refresh={refresh} notify={setNotice} onCreateQbank={s=>{setQbankSeed({subjectId:s.id,name:s.name});setNav('qbanks');}}/>}
  {nav==='qbanks'&&<Qbanks qbanks={qbanks} students={students} subjects={subjects} refresh={refresh} notify={setNotice} seed={qbankSeed} clearSeed={()=>setQbankSeed(null)}/>}
  {nav==='students'&&<Students students={students} qbanks={qbanks} refresh={refresh} notify={setNotice}/>}
+ {nav==='analytics'&&<Analytics load={api} onOpenAttempt={openAttempt}/>}
  {nav==='assessments'&&<Assessments rows={assessments} onOpen={openAttempt}/>}
  {nav==='live'&&<LiveProctoring onOpen={openAttempt} notify={setNotice} refreshAll={refresh}/>}
  </>:lock?<><PageHeading eyebrow="ACCOUNT LOCKED" title={`Hold on, ${user.name.split(' ')[0]}`} description="You cannot take assessments until an administrator unlocks your account."/><LockedGate lock={lock}/></>:<><PageHeading eyebrow="YOUR NEXT STEP" title={`Welcome, ${user.name.split(' ')[0]}`} description="Choose an assessment, put your knowledge to the test, and see where you stand."/><div className="learner-banner"><Icon name="clock"/><div><strong>A little preparation goes a long way.</strong><p>Once you start, your timer runs continuously. Your answers save as you go.</p></div></div><div className="section-head"><div><h2>Your assessments</h2><p>Open to you now.</p></div></div><AssessmentCards items={mine} onChoose={chooseAssessment}/><h2 className="history-title">Your assessment history</h2><div className="panel"><AssessmentTable rows={history.filter(a=>a.status!=='in_progress'||!mine.some(b=>b.id===a.qbank_id))} onOpen={openAttempt}/></div></>}

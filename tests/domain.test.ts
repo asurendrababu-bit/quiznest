@@ -52,7 +52,7 @@ test('Q bank selection honors topic quotas without duplicates or mutating the po
 });
 test('Q bank selection draws a random subset, caps at the pool, and labels topics when subjects mix',()=>{
  const mixed=pool.slice(2,8);
- for(let n=0;n<20;n++){const picked=selectQbankQuestions(mixed,4);assert.equal(picked.length,4);assert.equal(new Set(picked.map(q=>q.id)).size,4);assert.ok(picked.every(q=>/^(Docker|AWS) · /.test(q.topic)&&!('subjectName' in q)&&!('subjectId' in q)));}
+ for(let n=0;n<20;n++){const picked=selectQbankQuestions(mixed,4);assert.equal(picked.length,4);assert.equal(new Set(picked.map(q=>q.id)).size,4);assert.ok(picked.every(q=>/^(Docker|AWS) · /.test(q.topic)&&!!q.subjectName&&!!q.subjectId&&!!q.topicName));}
  assert.equal(selectQbankQuestions(mixed,null).length,6);assert.equal(selectQbankQuestions(mixed,50).length,6);
  const single=selectQbankQuestions(pool.slice(0,3),null);assert.ok(single.every(q=>q.topic==='Network'));
  assert.throws(()=>selectQbankQuestions([],3),/no questions/);

@@ -1,6 +1,6 @@
 import {randomInt} from 'node:crypto';
 export type Option={id:string;text:string};
-export type Question={id:string;sourceId?:string;topic:string;text:string;options:Option[];correctOptionId:string;explanation:string};
+export type Question={id:string;sourceId?:string;topic:string;text:string;options:Option[];correctOptionId:string;explanation:string;subjectId?:string;subjectName?:string;topicName?:string};
 export class AppError extends Error {constructor(message:string,public status=400){super(message);}}
 export function demand(ok:unknown,message:string,status=400):asserts ok{if(!ok)throw new AppError(message,status);}
 export function shuffle<T>(items:T[]):T[]{const out=[...items];for(let i=out.length-1;i>0;i--){const j=randomInt(i+1);[out[i],out[j]]=[out[j],out[i]];}return out;}
@@ -111,7 +111,7 @@ export function selectQbankQuestions(pool:PoolQuestion[],questionCount:number|nu
  const chosen=quotas.length?quotas.flatMap(([key,count])=>shuffle(pool.filter(q=>topicKey(q.subjectId,q.topic)===key)).slice(0,count)):shuffle(pool).slice(0,Math.min(questionCount??pool.length,pool.length));
  demand(chosen.length>0,'This Q bank has no questions for its topics yet. Contact your administrator.',409);
  const mixed=new Set(pool.map(q=>q.subjectId)).size>1;
- return shuffle(chosen).map(({subjectId,subjectName,...q})=>mixed?{...q,topic:`${subjectName} · ${q.topic}`}:q);
+ return shuffle(chosen).map(({subjectId,subjectName,...q})=>({...q,subjectId,subjectName,topicName:q.topic,topic:mixed?`${subjectName} · ${q.topic}`:q.topic}));
 }
 
 // Proctoring. A proctored attempt saves these rules in its config when it starts, so later Q bank edits never change it.

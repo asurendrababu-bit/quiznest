@@ -11,6 +11,7 @@ import {hashPassword,verifyPassword,sessionHash,secret} from './security.js';
 import {parseWorkbook,parseLearnerWorkbook} from './importer.js';
 import {writeWorkbook,writeLearnerTemplate,exportDisposition} from './exporter.js';
 import {validateMonitorEvents} from './monitoring.js';
+import {analyticsFilters,buildAnalytics,type AnalyticsAttempt} from './analytics.js';
 import type {PoolClient} from 'pg';
 for(const key of ['SESSION_SECRET','DB_PASSWORD','ADMIN_PHONE','ADMIN_PASSWORD'])if(!process.env[key])throw Error(`Missing environment variable: ${key}`);
 if(process.env.SESSION_SECRET!.length<32)throw Error('SESSION_SECRET must be at least 32 characters.');
@@ -310,6 +311,21 @@ app.post('/api/qbanks/:id/start',async(req,res)=>{
  });res.json({...serializeAttempt(result,false,{holder:!!clientId&&result.client_id===clientId}),proctor:await proctorState(pool,result)});
 });
 app.get('/api/admin/attempts',async(_req,res)=>{await expireAll();const {rows}=await pool.query('SELECT t.id,t.user_id,t.qbank_id,t.subject_name,t.status,t.started_at,t.expires_at,t.submitted_at,t.result,a.name,a.phone FROM attempts t JOIN accounts a ON a.id=t.user_id ORDER BY t.started_at DESC LIMIT 1000');res.json(rows);});
+app.get('/api/admin/analytics',async(req,res)=>{
+ const filters=analyticsFilters(req.query);await expireAll();
+ const data=await transaction(async c=>{
+  await c.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+  // Read all finalized history, not the assessment-list's 1,000-row display limit.
+  // Project only the snapshot fields needed for scoring; question text and options never leave this query.
+  const {rows}=await c.query(`SELECT t.id,t.user_id AS "userId",a.name,a.employee_id AS "employeeId",t.qbank_id AS "qbankId",t.status,t.submitted_at AS "submittedAt",t.started_at AS "startedAt",t.answers,
+   COALESCE((SELECT jsonb_agg(jsonb_build_object('id',q->'id','topic',q->'topic','correctOptionId',q->'correctOptionId','subjectId',q->'subjectId','subjectName',q->'subjectName','topicName',q->'topicName')) FROM jsonb_array_elements(t.questions) q),'[]'::jsonb) AS questions
+   FROM attempts t JOIN accounts a ON a.id=t.user_id WHERE t.status IN ('submitted','expired') AND t.result IS NOT NULL AND t.submitted_at IS NOT NULL`);
+  const {rows:subjects}=await c.query('SELECT id,name FROM subjects');
+  const {rows:questions}=await c.query('SELECT id,subject_id AS "subjectId" FROM questions');
+  const {rows:qbanks}=await c.query('SELECT id,name FROM qbanks');
+  return buildAnalytics(rows as AnalyticsAttempt[],subjects,questions,qbanks,filters);
+ });res.json(data);
+});
 async function finalize(c:PoolClient,a:any,expired:boolean){if(a.status!=='in_progress')return a;const result=grade(a.questions,a.answers);const {rows:[updated]}=await c.query("WITH t AS MATERIALIZED (SELECT clock_timestamp() AS now) UPDATE attempts SET status=CASE WHEN $1 OR expires_at<=t.now THEN 'expired' ELSE 'submitted' END,submitted_at=CASE WHEN $1 OR expires_at<=t.now THEN expires_at ELSE t.now END,finalized_at=t.now,result=$2 FROM t WHERE id=$3 RETURNING attempts.*",[expired,JSON.stringify(result),a.id]);Object.assign(a,updated);return a;}
 async function finalizeIfExpired(c:PoolClient,a:any){if(a.status==='in_progress'){
  const {rows:[clock]}=await c.query('SELECT clock_timestamp() AS now');if(deadlineExpired(a.expires_at,clock.now))await finalize(c,a,true);
